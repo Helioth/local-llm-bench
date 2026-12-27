@@ -1,0 +1,72 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Debian 13
+            image: debian:13
+            install: &apt >-
+              apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq
+              git python3-gi python3-gi-cairo gir1.2-gtk-3.0 bubblewrap gfortran
+              xvfb xauth x11-utils desktop-file-utils procps
+          - name: Ubuntu 22.04
+            image: ubuntu:22.04
+            install: *apt
+          - name: Ubuntu 26.04
+            image: ubuntu:26.04
+            install: *apt
+          - name: Fedora
+            image: fedora:latest
+            install: >-
+              dnf install -y -q
+              git python3-gobject gtk3 bubblewrap gcc-gfortran
+              xorg-x11-server-Xvfb xorg-x11-xauth xprop desktop-file-utils procps-ng which
+          - name: Arch Linux
+            image: archlinux:latest
+            install: >-
+              pacman -Syu --noconfirm --needed
+              git python-gobject python-cairo gtk3 bubblewrap gcc-fortran
+              xorg-server-xvfb xorg-xauth xorg-xprop desktop-file-utils procps-ng which
+          - name: openSUSE Tumbleweed
+            image: opensuse/tumbleweed
+            install: >-
+              zypper -q -n install
+              git python3-gobject python3-gobject-Gdk python3-gobject-cairo typelib-1_0-Gtk-3_0 bubblewrap gcc-fortran
+              xvfb-run xauth xprop desktop-file-utils procps shadow which dejavu-fonts
+    steps:
+      - uses: actions/checkout@v7
+      # The programming tests need bubblewrap, and bubblewrap needs unprivileged user namespaces.
+      - name: Allow the sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The packages of the README, plus what the tests need (CONTRIBUTING.md), then an ordinary user.
+      - name: Run the self-check
+        env:
+          INSTALL: ${{ matrix.install }}
+        run: |
+          docker run --rm -e INSTALL -v "$PWD:/src:ro" \
+            --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
+            ${{ matrix.image }} bash -ec '
+              eval "$INSTALL" > /tmp/install.log 2>&1 || { tail -n 40 /tmp/install.log; exit 1; }
+              useradd -m tester
+              cp -r /src /home/tester/app
+              chown -R tester: /home/tester/app
+              su tester -c "cd ~/app && python3 --version && python3 self_check.py"'
