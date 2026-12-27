@@ -1,0 +1,41 @@
+name: Bug report
+description: Something fails, or a mark is wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Issues are public.** A benchmark report describes your computer: read it before you attach it.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happens, and what did you expect?
+      description: For a wrong mark, give the name of the test (for example logic5) and the exact answer of the model.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce it
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of the application and of the test engine
+      description: Shown in the Version tab.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, desktop and version of Ollama
+      placeholder: Linux Mint 22.3, Cinnamon, Ollama 0.40.22
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The relevant lines of ~/.local/state/llb/activity.log.
+      render: text
