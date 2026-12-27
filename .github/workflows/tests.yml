@@ -50,7 +50,7 @@ jobs:
             image: opensuse/tumbleweed
             install: >-
               zypper -q -n install
-              git python3-gobject python3-gobject-Gdk python3-gobject-cairo typelib-1_0-Gtk-3_0 bubblewrap gcc-fortran
+              git python3 python3-gobject python3-gobject-Gdk python3-gobject-cairo typelib-1_0-Gtk-3_0 bubblewrap gcc-fortran
               xvfb-run xauth xprop desktop-file-utils procps shadow which dejavu-fonts
     steps:
       - uses: actions/checkout@v7
@@ -67,6 +67,4 @@ jobs:
             ${{ matrix.image }} bash -ec '
               eval "$INSTALL" > /tmp/install.log 2>&1 || { tail -n 40 /tmp/install.log; exit 1; }
               useradd -m tester
-              cp -r /src /home/tester/app
-              chown -R tester: /home/tester/app
-              su tester -c "cd ~/app && python3 --version && python3 self_check.py"'
+              su tester -c "cp -r /src ~/app && cd ~/app && python3 --version && python3 self_check.py"'

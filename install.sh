@@ -15,12 +15,12 @@ if [[ -z "$PYTHON" ]]; then
     echo "Python 3 was not found: install it with the package manager of your distribution." >&2
     exit 1
 fi
-if ! "$PYTHON" -c 'import gi; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk' 2>/dev/null; then
+if ! "$PYTHON" -c 'import sqlite3, gi; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk' 2>/dev/null; then
     cat >&2 <<'TEXT'
-The GTK 3 bindings for Python were not found. Install them, then run this script again:
+The GTK 3 bindings or the SQLite module of Python were not found. Install them, then run this script again:
   Debian, Ubuntu, Linux Mint   sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0
   Fedora                       sudo dnf install python3-gobject gtk3
-  openSUSE                     sudo zypper install python3-gobject python3-gobject-cairo typelib-1_0-Gtk-3_0
+  openSUSE                     sudo zypper install python3 python3-gobject python3-gobject-Gdk python3-gobject-cairo typelib-1_0-Gtk-3_0
   Arch Linux                   sudo pacman -S python-gobject python-cairo gtk3
 TEXT
     exit 1
