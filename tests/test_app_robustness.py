@@ -76,14 +76,26 @@ class QueueNoteTests(unittest.TestCase):
 
 class DownloadProgressTests(unittest.TestCase):
     def test_the_final_check_is_announced_instead_of_a_silent_99_percent(self):
-        window = types.SimpleNamespace(_model_progress_values=[0.0], download_progress=mock.Mock(),
-                                       download_progress_text=mock.Mock(), status=mock.Mock(), busy=False)
+        window = types.SimpleNamespace(_model_progress_values=[0.0], _model_progress_weights=[1.0],
+                                       download_progress=mock.Mock(), download_progress_text=mock.Mock(),
+                                       _say_download=mock.Mock())
         show = llb_app.MainWindow._set_model_download_progress
         show(window, 0, 1, "a:1b", "a:1b — pulling 20e4 — 83.0% — 12.0 MB/s")
         self.assertIn("83% · 12.0 MB/s", window.download_progress_text.set_text.call_args[0][0])
         show(window, 0, 1, "a:1b", "a:1b — pulling 20e4 — 100.0%")
         show(window, 0, 1, "a:1b", "a:1b — verifying sha256 digest")
         self.assertIn("99% · verification", window.download_progress_text.set_text.call_args[0][0])
+
+    def test_each_model_of_a_batch_counts_for_its_size(self):
+        window = types.SimpleNamespace(_model_progress_values=[0.0, 0.0], _model_progress_weights=[1.0, 19.0],
+                                       download_progress=mock.Mock(), download_progress_text=mock.Mock(),
+                                       _say_download=mock.Mock())
+        show = llb_app.MainWindow._set_model_download_progress
+        show(window, 0, 2, "small:1b", "success 100.0%")
+        self.assertAlmostEqual(window.download_progress.set_fraction.call_args[0][0], 0.05)
+        show(window, 1, 2, "big:20b", "big:20b — pulling 20e4 — 50.0%")
+        self.assertAlmostEqual(window.download_progress.set_fraction.call_args[0][0], 0.525)
+        self.assertIn("52% · model 2/2 · big:20b", window.download_progress_text.set_text.call_args[0][0])
 
 
 class PatienceTests(unittest.TestCase):

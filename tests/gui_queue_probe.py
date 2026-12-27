@@ -97,6 +97,17 @@ def main():
         button.clicked()
         pump()
 
+    def footer():
+        """Bars shown at the bottom of the window, each with the text on the same line: {bar: text}."""
+        pump(0.05)
+        shown = {}
+        for name, bar in (("benchmark", window.progress), ("download", window.download_progress)):
+            if bar.get_mapped():
+                place = bar.get_allocation()
+                shown[name] = next((text.get_text() for text in (window.status, window.download_status)
+                                    if text.get_mapped() and text.get_allocation().y == place.y), None)
+        return shown
+
     def history():
         return sorted((row["model_name"], row["status"]) for row in window.db.results(latest_only=False))
 
@@ -313,8 +324,11 @@ def main():
         click(window.queue_add_button)
 
         # A benchmark is already running: Install must stay green and clickable for a missing model.
+        check(footer() == {}, f"Bar shown although nothing runs: {footer()}")
         click(window.run_button)
         wait(lambda: window.busy and line("long:6b")[5] == "20 / 110", "benchmark before the download")
+        check(list(footer()) == ["benchmark"], f"Bars of a benchmark alone: {footer()}")
+        benchmark_text, benchmark_left = window.status.get_text(), window.progress.get_allocation().x
         absent_row = next((row for row in window.catalog_store if row[7] == "No"), None)
         check(absent_row is not None, "No model missing from Ollama in the catalogue to test the installation")
         absent_name = absent_row[2]
@@ -338,6 +352,11 @@ def main():
              "download during the benchmark: bar and label really allocated")
         check(window.busy and window.operation_busy, "The two operations do not run together")
         check(window.progress is not window.download_progress, "The two operations share the same bar")
+        # 2.0.1: each bar has its text on its line; the download never writes on the line of the benchmark.
+        check(footer() == {"benchmark": benchmark_text, "download": f"Download · {absent_name}"},
+              f"Texts of the two bars: {footer()}")
+        check(window.progress.get_allocation().x == window.download_progress.get_allocation().x == benchmark_left,
+              "The bars are not aligned, or move with the text")
         check(not window.progress_text.get_text().startswith("Benchmark ·"),
               "The label of the benchmark still has a stray prefix")
         # 1.26.0: the engine knows the file where the window announces the download, which Ollama makes
@@ -357,6 +376,7 @@ def main():
         server.downloads.set()
         wait(lambda: not window.operation_busy, "end of the download during the benchmark")
         check(not marker.exists(), "The announcement of the download stays after its end")
+        check(footer() == {"benchmark": benchmark_text}, f"After the download, during the benchmark: {footer()}")
         (control / "continue").touch()
         wait(lambda: not window.queue_active, "end of the benchmark after the download")
         check(absent_name in window.installed and line("long:6b")[3] == "Finished",
@@ -372,6 +392,7 @@ def main():
         window._model_operation(["ok-other:1b"], "pull")
         wait(lambda: window.operation_busy and getattr(window, "_pull_control", None) is not None,
              "download before the benchmark")
+        wait(lambda: footer() == {"download": "Download · ok-other:1b"}, "bar and text of a download alone")
         started = len(launches())
         click(window.run_button)
         wait(lambda: window.busy and window.operation_busy and len(launches()) > started
@@ -381,12 +402,32 @@ def main():
               and "wait for the end of the download" in window.run_button.get_tooltip_text(),
               "The tooltip does not say that the speed waits for the end of the download")
         wait(lambda: marker.exists(), "download announced before the benchmark")
+        check(list(footer()) == ["benchmark", "download"] and footer()["download"] == "Download · ok-other:1b"
+              and "Download" not in footer()["benchmark"], f"Benchmark started during the download: {footer()}")
         window.cancel_downloads()
         wait(lambda: not window.operation_busy, "cancellation of the download during the benchmark")
         check(not marker.exists(), "The announcement of the download stays after its cancellation")
         (control / "continue").touch()
         wait(lambda: not window.queue_active, "end of the benchmark after the cancellation of the download")
         check(line("long:6b")[3] == "Finished", "The cancellation of the download stopped the benchmark")
+        check(footer() == {}, f"Bar left after the last operation: {footer()}")
+        # The benchmark ends first: the download goes on alone, on the line of the status text.
+        window.queue.remove([item["id"] for item in window.queue.items])
+        window._refresh_queue()
+        (control / "continue").unlink(missing_ok=True)
+        tick("long:6b")
+        click(window.queue_add_button)
+        click(window.run_button)
+        wait(lambda: window.busy and line("long:6b")[5] == "20 / 110", "benchmark that ends before the download")
+        window._model_operation(["ok-other:1b"], "pull")
+        wait(lambda: len(footer()) == 2, "the two bars")
+        (control / "continue").touch()
+        wait(lambda: not window.queue_active, "end of the benchmark during the download")
+        wait(lambda: footer() == {"download": "Download · ok-other:1b"}, "download alone after the benchmark")
+        window.cancel_downloads()
+        wait(lambda: not window.operation_busy, "cancellation of the download alone")
+        check(footer() == {} and window.status.get_text().startswith("Download cancelled · 0/1 model installed"),
+              f"After the cancellation: {footer()} · {window.status.get_text()}")
         # A speed measured during a download is reported in the queue, like a disturbing program.
         pulled = control / "pulled"
         pulled.mkdir()

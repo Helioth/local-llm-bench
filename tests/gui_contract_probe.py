@@ -668,14 +668,13 @@ def main():
         raise AssertionError("The JSON progress events pollute Benchmark output")
     window._set_busy(False)
 
-    window._model_progress_values = [0.0, 0.0]
+    window._model_progress_values, window._model_progress_weights = [0.0, 0.0], [1.0, 1.0]
     info_before_download_progress = window.model_info_buffer.get_text(
         window.model_info_buffer.get_start_iter(), window.model_info_buffer.get_end_iter(), True
     )
     # The download has its own bar: it must not touch that of the benchmark.
     benchmark_fraction_before_download = window.progress.get_fraction()
-    window.download_progress_row.set_no_show_all(False)
-    window.download_progress_row.show_all()
+    window.download_progress_row.show()
     while Gtk.events_pending():
         Gtk.main_iteration_do(False)
     if (not window.download_progress.get_visible() or not window.download_progress_text.get_visible()
@@ -701,6 +700,9 @@ def main():
     )
     if info_after_download_progress != info_before_download_progress:
         raise AssertionError("The download events pollute the details of the selected models")
+    window._layout_footer()
+    if window.download_progress_row.get_visible() or window.progress_row.get_visible():
+        raise AssertionError("A progress bar is shown although nothing runs")
 
     # Simulate the per-model completion callback: Installed and Run must update before the batch ends.
     window._model_step_done("gemma3:4b", "pull", {"gemma3:4b": {"digest": "sha256:probe", "size": 1, "modified": "now"}})
@@ -1875,9 +1877,11 @@ def main():
             action = reported[-1][2]
             if not action or action[0] != "Resume now":
                 raise AssertionError(f"Resume now is not offered: {reported[-1]}")
-            if not window.download_progress_text.get_text().startswith("Download finished · 0/1 model installed · 1 failed"):
-                raise AssertionError("The download bar does not say that the batch is finished: "
-                                     + window.download_progress_text.get_text())
+            if not window.status.get_text().startswith("Download finished · 0/1 model installed · 1 failed"):
+                raise AssertionError("The status bar does not say that the batch is finished: "
+                                     + window.status.get_text())
+            if window.download_progress_row.get_visible():
+                raise AssertionError("The download bar stays after the end of the batch")
             if "Install resumes them" not in window.status.get_text():
                 raise AssertionError("The status bar does not say how to resume: " + window.status.get_text())
             failures = len(reported)

@@ -39,7 +39,7 @@ from llb_catalog import (UNKNOWN_PUBLISHER, combine_catalogs, discover_catalog, 
 APP_NAME = "Local LLM Benchmark"
 ICON_NAME = "local-llm-bench"
 APP_ICON_SIZES = (16, 22, 24, 32, 48, 64, 96, 128, 256)
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 ROOT = Path(__file__).resolve().parent
 # The program now running, compared with the files on disk to know whether a restart is needed.
 RUNNING_PROGRAM = program_fingerprint(ROOT)
@@ -64,6 +64,7 @@ ACTIVITY_LOG_BYTES = 1_000_000  # beyond this, the log becomes activity.log.1 an
 OLLAMA_HOST = normalize_host(os.environ.get("OLLAMA_HOST"))
 # Pause before a download resumes on its own (shortened by the interface probes).
 DOWNLOAD_RESUME_PAUSE = RESUME_PAUSE_SECONDS
+FOOTER_TEXT_CHARS = 40  # width of the text on the left of a progress bar
 REPO = "Helioth/local-llm-bench"
 OLLAMA_MODEL_DIRS = ("/usr/share/ollama/.ollama/models", "/var/lib/ollama", str(Path.home() / ".ollama/models"))
 # Stops of the RAM slider of the LLM tab: one GB apart for the small models, then wider and wider
@@ -1313,53 +1314,75 @@ class MainWindow(Gtk.Window):
         self.notebook.append_page(self._build_version(), Gtk.Label(label="Version"))
         self.notebook.connect("switch-page", self._page_switched)
         outer.pack_start(self.notebook, True, True, 0)
-        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        footer.get_style_context().add_class("footer-panel")
-        self.status = Gtk.Label(label="Starting…")
-        self.status.set_xalign(0)
-        self.status.set_ellipsize(Pango.EllipsizeMode.END)
-        self.status.set_max_width_chars(48)
-        footer.pack_start(self.status, False, False, 0)
-        progress_stack = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        progress_stack.set_hexpand(True)
-
-        # The first bar is only for the benchmark.
-        self.progress = Gtk.ProgressBar()
-        self.progress.set_show_text(False)
-        overlay = Gtk.Overlay()
-        overlay.add(self.progress)
-        self.progress_text = Gtk.Label(label="")
-        self.progress_text.get_style_context().add_class("progress-text")
-        self.progress_text.set_ellipsize(Pango.EllipsizeMode.END)
-        self.progress_text.set_halign(Gtk.Align.CENTER)
-        self.progress_text.set_valign(Gtk.Align.CENTER)
-        overlay.add_overlay(self.progress_text)
-        overlay.set_overlay_pass_through(self.progress_text, True)
-        overlay.set_hexpand(True)
-        progress_stack.pack_start(overlay, False, False, 0)
-
-        # The second bar follows the Ollama downloads on its own.
-        download_overlay = Gtk.Overlay()
-        self.download_progress = Gtk.ProgressBar()
-        self.download_progress.set_show_text(False)
+        # One line per operation: its text on the left, its bar on the right (see _layout_footer).
+        self.footer = Gtk.Grid(column_spacing=12, row_spacing=3)
+        self.footer.get_style_context().add_class("footer-panel")
+        self.status = self._footer_text("Starting…")
+        self.progress, self.progress_text, self.progress_row = self._footer_bar()
+        self.download_status = self._footer_text("")
+        self.download_progress, self.download_progress_text, self.download_progress_row = self._footer_bar()
         self.download_progress.get_style_context().add_class("download-progress")
-        download_overlay.add(self.download_progress)
-        self.download_progress_text = Gtk.Label(label="")
-        self.download_progress_text.get_style_context().add_class("progress-text")
-        self.download_progress_text.set_ellipsize(Pango.EllipsizeMode.END)
-        self.download_progress_text.set_halign(Gtk.Align.CENTER)
-        self.download_progress_text.set_valign(Gtk.Align.CENTER)
-        download_overlay.add_overlay(self.download_progress_text)
-        download_overlay.set_overlay_pass_through(self.download_progress_text, True)
-        download_overlay.set_hexpand(True)
-        download_overlay.set_no_show_all(True)
-        download_overlay.hide()
-        self.download_progress_row = download_overlay
-        progress_stack.pack_start(download_overlay, False, False, 0)
-
-        footer.pack_start(progress_stack, True, True, 0)
-        outer.pack_end(footer, False, False, 0)
+        self.footer.attach(self.status, 0, 0, 1, 1)
+        self.footer.attach(self.progress_row, 1, 0, 1, 1)
+        self.footer.attach(self.download_status, 0, 1, 1, 1)
+        self.footer.attach(self.download_progress_row, 1, 1, 1, 1)
+        for widget in (self.progress_row, self.download_status, self.download_progress_row):
+            widget.show_all()
+            widget.set_no_show_all(True)  # only _layout_footer decides, not the show_all of the window
+        self._layout_footer()
+        outer.pack_end(self.footer, False, False, 0)
         self._install_button_state_tracking(outer)
+
+    @staticmethod
+    def _footer_text(value):
+        label = Gtk.Label(label=value)
+        label.set_xalign(0)
+        label.set_ellipsize(Pango.EllipsizeMode.END)
+        label.set_width_chars(FOOTER_TEXT_CHARS)
+        label.set_max_width_chars(FOOTER_TEXT_CHARS)
+        label.set_size_request(-1, 20)  # height of a bar: the footer keeps its height when the bar disappears
+        return label
+
+    @staticmethod
+    def _footer_bar():
+        """(bar, text written on it, widget that holds both)."""
+        bar = Gtk.ProgressBar()
+        bar.set_show_text(False)
+        text = Gtk.Label(label="")
+        text.get_style_context().add_class("progress-text")
+        text.set_ellipsize(Pango.EllipsizeMode.END)
+        text.set_halign(Gtk.Align.CENTER)
+        text.set_valign(Gtk.Align.CENTER)
+        overlay = Gtk.Overlay()
+        overlay.add(bar)
+        overlay.add_overlay(text)
+        overlay.set_overlay_pass_through(text, True)
+        overlay.set_hexpand(True)
+        return bar, text, overlay
+
+    def _layout_footer(self):
+        """Shows a bar only while its operation runs, on the line of the text that describes it."""
+        downloading = self._downloading()
+        both = self.busy and downloading
+        self.progress_row.set_visible(self.busy)
+        self.download_progress_row.set_visible(downloading)
+        self.download_status.set_visible(both)
+        # A download alone takes the first line, that of the status text; next to a benchmark it has its own.
+        self.footer.child_set_property(self.download_progress_row, "top-attach", int(both))
+        # Next to a bar, the text has a fixed width: the bar would move at each new text. Alone, it takes the line.
+        alone = not self.busy and not downloading
+        self.status.set_width_chars(-1 if alone else FOOTER_TEXT_CHARS)
+        self.status.set_max_width_chars(-1 if alone else FOOTER_TEXT_CHARS)
+        self.status.set_hexpand(alone)
+
+    def _say_download(self, text):
+        """Text of the download, on the line of its bar: during a benchmark, the status text is not its own."""
+        self.download_status.set_text(text)
+        if not self.busy:
+            self.status.set_text(text)
+
+    def _log_download(self, message):
+        self.log(message, download=True)
 
     def _install_button_state_tracking(self, root):
         def visit(widget):
@@ -2715,8 +2738,7 @@ class MainWindow(Gtk.Window):
         control = getattr(self, "_pull_control", None)
         if control is not None:
             control.cancel()
-        self.status.set_text("Cancelling the download…")
-        self.log("Cancellation of the downloads requested.")
+        self._log_download("Cancellation of the downloads requested.")
         self._update_catalog_actions()
 
     def _update_catalog_actions(self):
@@ -2824,23 +2846,22 @@ class MainWindow(Gtk.Window):
         self._model_operation_kind = operation
         self._downloads_cancelled = False
         self._pull_control = None
-        self._model_progress_names = list(models)
         self._model_progress_values = [0.0 for _ in models]
+        # Each model counts for its size: after 1 GB out of 20, the bar is not at half.
+        sizes = {str(item.get("name")): float(item.get("disk_gb") or 0) for item in self.catalog}
+        weights = [sizes.get(name, 0.0) for name in models]
+        self._model_progress_weights = weights if all(weights) else [1.0 for _ in models]
         self._sync_busy_actions()
         self._update_catalog_actions()
         verb = "Downloading" if operation == "pull" else "Removing"
         if not self.busy:
             self.status.set_text(f"{verb} {len(models)} model(s)…")
         if operation == "pull":
-            # no-show-all protects the row at start but also hides its children; it is switched off here,
-            # then the bar and its label are shown explicitly.
-            self.download_progress_row.set_no_show_all(False)
-            self.download_progress_row.show_all()
             self.download_progress.set_fraction(0.0)
             self.download_progress_text.set_text(f"Download · 0% · model 1/{len(models)}")
         for name in models:
             if operation == "pull":
-                self.log(f"Download requested · {name}")
+                self._log_download(f"Download requested · {name}")
             else:
                 self.log(f"Removal requested · {name}")
         threading.Thread(target=self._model_worker, args=(models, operation), daemon=True).start()
@@ -2856,7 +2877,9 @@ class MainWindow(Gtk.Window):
         if "success" in str(line).casefold():
             current = 100.0
         self._model_progress_values[index] = current
-        fraction = sum(self._model_progress_values) / (100.0 * total)
+        weights = self._model_progress_weights
+        received = sum(value * weight for value, weight in zip(self._model_progress_values, weights))
+        fraction = received / (100.0 * sum(weights))
         self.download_progress.set_fraction(min(1.0, max(0.0, fraction)))
         percent = int(round(100.0 * fraction))
         rate_match = re.search(r"(?:^|[—-])\s*((?:[0-9]+(?:[.,][0-9]+)?)\s*(?:MB|kB)/s)\s*$", str(line))
@@ -2867,9 +2890,7 @@ class MainWindow(Gtk.Window):
             parts.append("verification")  # a big file is read again: tens of seconds without a byte
         parts.extend((f"model {index + 1}/{total}", name))
         self.download_progress_text.set_text(" · ".join(parts))
-        # The status line is left to the benchmark when both run together.
-        if not self.busy:
-            self.status.set_text(f"Download · {name}")
+        self._say_download(f"Download · {name}")
         return False
 
     def _model_step_done(self, name, operation, found):
@@ -2883,9 +2904,9 @@ class MainWindow(Gtk.Window):
         self._populate_catalog()
         self._populate_run_models()
         self._update_model_information()
-        self.log(f"Model {'installed' if operation == 'pull' else 'removed'} · {name} · Installed column refreshed.")
-        if not self.busy:
-            self.status.set_text(f"{name} · {'installed' if operation == 'pull' else 'removed'}")
+        outcome = "installed" if operation == "pull" else "removed"
+        self._log_download(f"Model {outcome} · {name} · Installed column refreshed.")
+        self._say_download(f"{name} · {outcome}")
         return False
 
     def _model_worker(self, models, operation):
@@ -2894,7 +2915,7 @@ class MainWindow(Gtk.Window):
         for index, name in enumerate(models):
             if operation == "pull" and getattr(self, "_downloads_cancelled", False):
                 skipped = models[index:]
-                GLib.idle_add(self.log, f"Downloads not started after the cancellation · {', '.join(skipped)}")
+                GLib.idle_add(self._log_download, f"Downloads not started after the cancellation · {', '.join(skipped)}")
                 break
             try:
                 if operation == "pull":
@@ -2928,7 +2949,7 @@ class MainWindow(Gtk.Window):
                         found = None
                     GLib.idle_add(self._set_model_download_progress, index, len(models), name, "success 100.0%")
                     GLib.idle_add(self._model_step_done, name, operation, found)
-                    GLib.idle_add(self.log, f"Download finished · {name} · {events} Ollama events.")
+                    GLib.idle_add(self._log_download, f"Download finished · {name} · {events} Ollama events.")
                 elif operation == "rm":
                     delete_model(name, host=OLLAMA_HOST)
                     try:
@@ -2936,33 +2957,32 @@ class MainWindow(Gtk.Window):
                     except Exception:
                         found = None
                     GLib.idle_add(self._model_step_done, name, operation, found)
-                    GLib.idle_add(self.log, f"Removal finished · {name}.")
+                    GLib.idle_add(self._log_download, f"Removal finished · {name}.")
                 else:
                     raise ValueError(f"Unknown Ollama operation: {operation}")
             except PullCancelled:
-                GLib.idle_add(self.log, f"Download cancelled · {name} · the parts received are kept by Ollama.")
+                GLib.idle_add(self._log_download, f"Download cancelled · {name} · the parts received are kept by Ollama.")
                 continue
             except PullStalled as exc:
                 errors.append((name, str(exc), True))
-                GLib.idle_add(self.log, f"Download stopped automatically · {name} · {exc}")
+                GLib.idle_add(self._log_download, f"Download stopped automatically · {name} · {exc}")
                 continue
             except PullInterrupted as exc:
                 errors.append((name, str(exc), True))
-                GLib.idle_add(self.log, f"Download interrupted · {name} · {exc}")
+                GLib.idle_add(self._log_download, f"Download interrupted · {name} · {exc}")
                 continue
             except Exception as exc:
                 errors.append((name, one_line(exc), False))
-                GLib.idle_add(self.log, f"{'Download' if operation == 'pull' else 'Removal'} failed · {name} · {one_line(exc)}")
+                GLib.idle_add(self._log_download, f"{'Download' if operation == 'pull' else 'Removal'} failed · {name} · {one_line(exc)}")
         self._pull_control = None
         GLib.idle_add(self._model_operation_done, errors, operation, len(models))
 
     def _announce_download_resume(self, index, total, name, attempt, resumes, reason):
-        """Automatic resumption announced in the log, in the status bar and in the progress text."""
-        self.log(f"Automatic resumption {attempt}/{resumes} · {name} · {reason} · Ollama keeps the parts received.")
+        """Automatic resumption announced in the log, next to the bar and on it."""
+        self._log_download(f"Automatic resumption {attempt}/{resumes} · {name} · {reason} · Ollama keeps the parts received.")
         self.download_progress_text.set_text(f"Download · model {index + 1}/{total} · {name} · resumption {attempt}/{resumes}")
-        if not self.busy:
-            self.status.set_text(f"{name} · {reason} · automatic resumption {attempt}/{resumes} "
-                                 f"in {DOWNLOAD_RESUME_PAUSE:g} s")
+        self._say_download(f"{name} · {reason} · automatic resumption {attempt}/{resumes} "
+                           f"in {DOWNLOAD_RESUME_PAUSE:g} s")
         return False
 
     def _model_operation_done(self, errors, operation="pull", total=0):
@@ -2975,30 +2995,22 @@ class MainWindow(Gtk.Window):
         self._sync_busy_actions()
         self._update_run_actions()
         self._update_catalog_actions()
-        if operation == "pull":
-            completed = sum(1 for value in getattr(self, "_model_progress_values", []) if value >= 99.999)
-            if not errors and total and completed == total:
-                self.download_progress.set_fraction(1.0)
-                self.download_progress_text.set_text(f"Download · 100% · {total}/{total} models downloaded and installed")
-            else:
-                self.download_progress.set_fraction(completed / total if total else 0.0)
-                parts = [f"{completed}/{total} model{'s' if total > 1 else ''} installed"]
-                if errors:
-                    parts.append(f"{len(errors)} failed")
-                if cancelled:
-                    parts.append("cancelled")
-                self.download_progress_text.set_text("Download finished · " + " · ".join(parts))
         kind = "download cancelled" if cancelled else ("download" if operation == "pull" else "removal")
         # The log first: log() also writes in the status bar, which the next line replaces.
-        self.log(f"Ollama operation finished · {kind} · {total} model(s) · {len(errors)} error(s).")
-        if not self.busy:
-            if operation == "pull" and (cancelled or errors):
+        self._log_download(f"Ollama operation finished · {kind} · {total} model(s) · {len(errors)} error(s).")
+        if operation == "pull":
+            # The bar has disappeared: the outcome is said in the status bar, unless a benchmark uses it.
+            completed = sum(1 for value in self._model_progress_values if value >= 99.999)
+            outcome = (f"Download {'cancelled' if cancelled and not errors else 'finished'} · "
+                       f"{completed}/{total} model{'s' if total > 1 else ''} installed")
+            if errors:
+                outcome += f" · {len(errors)} failed" + (" · cancelled" if cancelled else "")
+            if completed < total:
                 # The models not installed stay ticked: Install starts them again from where they stopped.
-                self.status.set_text(("Download cancelled" if cancelled and not errors else
-                                      f"Download finished with {len(errors)} failure{'s' if len(errors) > 1 else ''}")
-                                     + " · the models not installed stay ticked: Install resumes them")
-            else:
-                self.status.set_text("Ollama operation finished" if not errors else "Operation finished with errors")
+                outcome += " · the models not installed stay ticked: Install resumes them"
+            self._say_download(outcome)
+        elif not self.busy:
+            self.status.set_text("Ollama operation finished" if not errors else "Operation finished with errors")
         if self._closing():
             self._close_when_idle()  # otherwise the end of the stopped test will close the window
             return False
@@ -3036,7 +3048,7 @@ class MainWindow(Gtk.Window):
                          "Another Ollama operation is in progress. The models stay ticked in the LLM tab: "
                          "the Install button will start them again once this operation is finished.")
             return
-        self.log(f"Resumption requested · {', '.join(names)}")
+        self._log_download(f"Resumption requested · {', '.join(names)}")
         self._model_operation(names, "pull")
 
     # ----------------------------- Results -------------------------------
@@ -4693,6 +4705,7 @@ class MainWindow(Gtk.Window):
         self._refresh_queue()
 
     def _sync_busy_actions(self):
+        self._layout_footer()
         available = not self.busy and not self.operation_busy
         for name in ("update_button", "self_check_button"):
             button = getattr(self, name, None)
@@ -4712,8 +4725,6 @@ class MainWindow(Gtk.Window):
     def _set_busy(self, value, message=""):
         self.busy = value
         if value:
-            if not self._downloading() and hasattr(self, "download_progress_row"):
-                self.download_progress_row.hide()
             self._busy_started_at = time.monotonic()
             self._progress_current = None
             self._progress_total = None
@@ -4773,7 +4784,7 @@ class MainWindow(Gtk.Window):
             return "\n".join(reversed(lines[-500:])) + "\n"
         return "Log of the actions of the application: start, refreshes, tests started or resumed, operations."
 
-    def log(self, message):
+    def log(self, message, download=False):
         # Activity log records timestamped application actions, never engine stdout.
         stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
         entry = f"[{stamp}] {message}\n"
@@ -4792,7 +4803,10 @@ class MainWindow(Gtk.Window):
             self.technical_output.scroll_to_iter(
                 self.technical_buffer.get_start_iter(), 0.0, False, 0.0, 0.0
             )
-        self.status.set_text(str(message)[:120])
+        if download:
+            self._say_download(str(message)[:120])
+        else:
+            self.status.set_text(str(message)[:120])
 
     def message(self, title, body, error=False, action=None):
         """Message box; action = (label, function) adds a button next to Close."""

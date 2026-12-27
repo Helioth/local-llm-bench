@@ -2,6 +2,16 @@
 
 Versions of the application. The version of the test engine is separate: results can only be compared with the same engine.
 
+## 2.0.1 — 27 December 2026
+
+Bars at the bottom of the window. The test engine does not change.
+
+- A bar is only shown while its operation runs: one for a benchmark alone, one for a download alone, two when both run together. The bar of the benchmark used to stay there, empty, and that of a finished download too.
+- Each bar has its text on its own line. The only text used to stand between the two bars, and messages about the download replaced that of the benchmark.
+- The bars no longer move sideways when the text changes.
+- When several models are downloaded, each one counts for its size: the bar used to be at half after a small model followed by a big one.
+- The outcome of a download (models installed, failures) is written in full in the status bar.
+
 ## 2.0.0 — 27 December 2026
 
 First public version. The application, the documentation and the 70 tests are now in English. **Test engine 2.0.0**: the questions changed language, so results of the earlier private versions cannot be compared or resumed.
