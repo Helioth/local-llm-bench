@@ -629,6 +629,10 @@ class BenchDatabase:
             ).fetchall()
         return {str(row[0]): str(row[1] or "unversioned") for row in rows}
 
+    def tested_scores(self) -> dict[str, float | None]:
+        """Final score out of 100 of the latest finished test of each exact tag; None when it is unknown."""
+        return {row["model_name"]: row["final_pct"] for row in self.results(latest_only=True)}
+
     def test_durations(self) -> dict[str, dict]:
         """Latest finished test of each model: duration, size in memory, tokens per answer and folder.
 

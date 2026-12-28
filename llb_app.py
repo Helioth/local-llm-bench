@@ -39,7 +39,7 @@ from llb_catalog import (UNKNOWN_PUBLISHER, combine_catalogs, discover_catalog, 
 APP_NAME = "Local LLM Benchmark"
 ICON_NAME = "local-llm-bench"
 APP_ICON_SIZES = (16, 22, 24, 32, 48, 64, 96, 128, 256)
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.1.0"
 ROOT = Path(__file__).resolve().parent
 # The program now running, compared with the files on disk to know whether a restart is needed.
 RUNNING_PROGRAM = program_fingerprint(ROOT)
@@ -233,6 +233,12 @@ def numeric_sort_key(value):
     number = float(match.group(1).replace(",", "."))
     suffix = match.group(2).lower()
     return number * (1000.0 if suffix == "k" else 1_000_000.0 if suffix == "m" else 1.0)
+
+
+def score_sort_key(value):
+    """Displayed score; a model without one comes below every score, as in the Overview."""
+    number = numeric_sort_key(value)
+    return -1.0 if number is None else number
 
 
 _AGE_UNITS = (
@@ -734,6 +740,7 @@ class MainWindow(Gtk.Window):
         self.catalog = catalog_payload["models"]
         self.catalog_refresh_due = catalog_refresh_due(catalog_payload)
         self.tested_models = self.db.tested_engines()  # {model: test engine of its last finished test}
+        self.tested_scores = self.db.tested_scores()   # {model: final score of the same test}
         self.machine = read_machine()
         self.installed = {}
         self.run_process = None
@@ -979,6 +986,18 @@ class MainWindow(Gtk.Window):
                 for index in indices:
                     saved.pop(index, None)
             layouts[key] = version
+
+    def _migrate_catalog_column_widths(self):
+        """2.1.0: Tested moved after Context in the LLM tab (position 8 to 10), so Release goes from 9 to 8."""
+        layouts = self.preferences.setdefault("column_layouts", {})
+        if layouts.get("catalog", 1) >= 3:
+            return
+        widths = self.preferences.get("column_widths", {}).get("catalog")
+        if isinstance(widths, dict):
+            moved = {"8": "10", "9": "8"}
+            self.preferences["column_widths"]["catalog"] = {
+                moved.get(index, index): width for index, width in widths.items()}
+        layouts["catalog"] = 3
 
     def _restore_tree_column_widths(self, tree, key):
         if getattr(tree, "_llb_widths_ready", False):
@@ -1614,12 +1633,12 @@ class MainWindow(Gtk.Window):
             lambda *_: self.refresh_all(remote_catalog=False), bar, end=True)
         area.pack_start(bar, False, False, 0)
 
-        self.run_store = Gtk.ListStore(bool, str, str, str, str, str, str, str, str, str, str)
+        self.run_store = Gtk.ListStore(bool, str, str, str, str, str, str, str, str, str, str, str)
         self.run_filter = self.run_store.filter_new()
         self.run_filter.set_visible_func(self._run_model_visible)
         self.run_sort = Gtk.TreeModelSort(model=self.run_filter)
         self._install_sort_keys(self.run_sort, {3: numeric_sort_key, 4: numeric_sort_key, 5: numeric_sort_key,
-                                                7: release_age_days, 8: numeric_sort_key})
+                                                7: release_age_days, 8: numeric_sort_key, 11: score_sort_key})
         self.run_tree = Gtk.TreeView(model=self.run_sort)
         self.run_tree.get_style_context().add_class("overview-table")
         toggle = Gtk.CellRendererToggle()
@@ -1639,6 +1658,7 @@ class MainWindow(Gtk.Window):
             (8, "Context", 82, "Announced context size."),
             (9, "Tested", 70, "Yes if this exact tag has at least one finished test in the history. Removing the "
                               "model does not erase it: it shows “Yes” again once reinstalled."),
+            (11, "Score", 65, self.TESTED_SCORE_TIP),
             (10, "Test engine", 105, f"“Up to date” if the last finished test was made with the current test engine "
                                      f"({ENGINE_VERSION}); otherwise, the version used. “—”: never tested.")
         ]
@@ -1660,6 +1680,9 @@ class MainWindow(Gtk.Window):
         self._attach_table_persistence(self.run_tree, self.run_sort, "run")
         area.pack_start(self._scroller(self.run_tree, 105, expand=True), True, True, 0)
         return area
+
+    TESTED_SCORE_TIP = (f"Final score of the last finished test of this exact tag, as in the Overview: {FINAL_FORMULA}. "
+                        "Empty: never tested.")
 
     def _run_filter(self, name, title, tooltip, options, bar):
         """Drop-down list that filters the installed models; the choice is kept from one session to the next."""
@@ -2348,7 +2371,8 @@ class MainWindow(Gtk.Window):
             "Read from the official Ollama library: at start, at most once every 24 h (after 1 h if some pages failed), and on "
             "demand, without blocking a benchmark. Every local variant is listed, whatever its size; cloud-only tags and pure "
             f"embedding models are left out. {self._memory_limits()} "
-            "Installed = present in Ollama; Tested = at least one finished test in the history for this exact tag. "
+            "Installed = present in Ollama; Tested = at least one finished test in the history for this exact tag; "
+            "Score = final score of the last one. "
             "The tick boxes are only used to install or remove several models at once."
         ), False, False, 0)
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -2431,13 +2455,13 @@ class MainWindow(Gtk.Window):
         filters.pack_start(self.catalog_release_value, False, False, 0)
         upper.pack_start(filters, False, False, 0)
 
-        self.catalog_store = Gtk.ListStore(bool, str, str, str, str, str, str, str, str, str, str, str, str, str)
+        self.catalog_store = Gtk.ListStore(bool, str, str, str, str, str, str, str, str, str, str, str, str, str, str)
         self.catalog_filter = self.catalog_store.filter_new()
         self.catalog_filter.set_visible_func(self._catalog_visible)
         self.catalog_sort = Gtk.TreeModelSort(model=self.catalog_filter)
         self._install_sort_keys(self.catalog_sort, {3: numeric_sort_key, 4: numeric_sort_key,
                                                     5: numeric_sort_key, 9: release_age_days,
-                                                    13: numeric_sort_key})
+                                                    13: numeric_sort_key, 14: score_sort_key})
         self.catalog_tree = Gtk.TreeView(model=self.catalog_sort)
         self.catalog_tree.get_style_context().add_class("overview-table")
         self.catalog_tree.set_headers_visible(True)
@@ -2454,9 +2478,10 @@ class MainWindow(Gtk.Window):
             (5, "RAM", 85, f"Estimate of the memory needed with a moderate context. {self._memory_limits()}"),
             (6, "Publisher", 155, "Organisation that publishes the model (for example Google, Meta or IBM)."),
             (7, "Installed", 85, "Whether this tag is present in Ollama now."),
-            (8, "Tested", 85, "Yes if this exact tag has at least one finished test in the history."),
             (9, "Release", 120, "Time since the publication of the model (for example “2 months”), according to Ollama."),
-            (13, "Context", 90, "Largest context size announced by Ollama.")
+            (13, "Context", 90, "Largest context size announced by Ollama."),
+            (8, "Tested", 85, "Yes if this exact tag has at least one finished test in the history."),
+            (14, "Score", 65, self.TESTED_SCORE_TIP)
         ]
         for index, title, width, tip in specs:
             cell = Gtk.CellRendererText()
@@ -2641,14 +2666,14 @@ class MainWindow(Gtk.Window):
         for item in self.catalog:
             name = item["name"]
             is_installed = name in self.installed
-            is_tested = name in self.tested_models
+            tested, _engine, score = self._tested_cells(name)
             digest = self.installed.get(name, {}).get("digest", "")
             self.catalog_store.append([
                 name in selected_before, item.get("family", name), name, format_parameters(item.get("parameters", "?")),
                 format_gb(item.get("disk_gb", 0)), format_gb(item.get("ram_gb", 0)),
-                item.get("publisher", "?"), "Yes" if is_installed else "No", "Yes" if is_tested else "No",
+                item.get("publisher", "?"), "Yes" if is_installed else "No", tested,
                 self._format_release(item.get("release", "—")), item.get("description", ""),
-                item.get("url", ""), digest, format_context(item.get("context", ""))
+                item.get("url", ""), digest, format_context(item.get("context", "")), score
             ])
         self._sync_catalog_ram_range()
         self.catalog_filter.refilter()
@@ -3154,6 +3179,7 @@ class MainWindow(Gtk.Window):
         self.results_tree.connect("row-activated", self._open_selected_report)
         self._migrate_summary_column_widths()
         self._migrate_filler_column_widths()
+        self._migrate_catalog_column_widths()
         self._attach_table_persistence(self.results_tree, self.results_sort, "summary")
         summary_upper.pack_start(self._scroller(self.results_tree, 125, expand=True), True, True, 0)
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -4217,32 +4243,32 @@ class MainWindow(Gtk.Window):
 
     def _refresh_tested_models(self):
         try:
-            refreshed = self.db.tested_engines()
+            refreshed = self.db.tested_engines(), self.db.tested_scores()
         except Exception:
             return False
-        if refreshed == self.tested_models:
+        if refreshed == (self.tested_models, self.tested_scores):
             return False
-        self.tested_models = refreshed
+        self.tested_models, self.tested_scores = refreshed
         if hasattr(self, "catalog_store"):
             self._populate_catalog()
         self._update_run_tested_column()
         return True
 
     def _update_run_tested_column(self):
-        """Refreshes Tested and Test engine in Run, in place: ticked boxes and selected row are kept."""
+        """Refreshes Tested, Test engine and Score in Run, in place: ticked boxes and selected row are kept."""
         if not hasattr(self, "run_store"):
             return
         for row in self.run_store:
-            for column, value in zip((9, 10), self._tested_cells(str(row[2]))):
+            for column, value in zip((9, 10, 11), self._tested_cells(str(row[2]))):
                 if row[column] != value:
                     row[column] = value
         self._update_run_actions()
 
     def _tested_cells(self, name):
-        """Tested and Test engine columns of an installed model."""
+        """Tested, Test engine and Score columns of a model; Score is empty when it was never tested."""
         if name not in self.tested_models:
-            return "No", "—"
-        return "Yes", engine_version_display(self.tested_models[name])
+            return "No", "—", ""
+        return "Yes", engine_version_display(self.tested_models[name]), score_text(self.tested_scores.get(name))
 
     def refresh_results(self):
         self._refresh_tested_models()

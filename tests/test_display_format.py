@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from llb_app import (MainWindow, family_marker_shape, format_context, format_decimal, format_gb,
                      format_integer, format_parameters, format_release, install_capacity_warnings,
                      format_age_short, numeric_sort_key, ram_filter_stops, ram_in_range,
-                     ram_stop_index, release_age_days, release_filter_stops)
+                     ram_stop_index, release_age_days, release_filter_stops, score_sort_key)
 
 
 def setUpModule():
@@ -216,6 +216,23 @@ class SummaryColumnsTests(unittest.TestCase):
         widths["run"]["8"] = 120                      # new choice of the user: kept
         MainWindow._migrate_filler_column_widths(dummy)
         self.assertEqual(widths["run"]["8"], 120)
+
+    def test_saved_widths_of_the_llm_tab_follow_tested_after_context(self):
+        # Before 2.1.0: 7 Installed, 8 Tested, 9 Release, 10 Context (last one, never saved).
+        dummy = SimpleNamespace(preferences={"column_layouts": {"catalog": 2}, "column_widths": {
+            "catalog": {"0": 79, "7": 94, "8": 85, "9": 120}, "run": {"8": 97, "9": 79}}})
+        MainWindow._migrate_catalog_column_widths(dummy)
+        self.assertEqual(dummy.preferences["column_widths"],
+                         {"catalog": {"0": 79, "7": 94, "10": 85, "8": 120}, "run": {"8": 97, "9": 79}})
+        MainWindow._migrate_catalog_column_widths(dummy)     # only once
+        self.assertEqual(dummy.preferences["column_widths"]["catalog"]["8"], 120)
+        fresh = SimpleNamespace(preferences={})
+        MainWindow._migrate_catalog_column_widths(fresh)
+        self.assertEqual(fresh.preferences, {"column_layouts": {"catalog": 3}})
+
+    def test_models_without_a_score_are_sorted_below_every_score(self):
+        self.assertEqual(sorted(["71.5%", "", "8.0%", "—", "100.0%"], key=score_sort_key, reverse=True)[:3],
+                         ["100.0%", "71.5%", "8.0%"])
 
     def test_last_column_width_is_neither_saved_nor_restored(self):
         class Column:

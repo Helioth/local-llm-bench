@@ -438,7 +438,7 @@ def main():
     window._populate_run_models()
     run_titles = [column.get_title() for column in window.run_tree.get_columns()]
     required_run_titles = ["Selection", "Family", "Model / tag", "Parameters", "Disk", "RAM", "Publisher", "Release", "Context",
-                           "Tested", "Test engine"]
+                           "Tested", "Score", "Test engine"]
     if run_titles != required_run_titles:
         raise AssertionError(f"Wrong columns in Run: {run_titles}")
     if window.run_store.iter_n_children(None) != 3:
@@ -451,6 +451,11 @@ def main():
     run_engines = {str(row[2]): str(row[10]) for row in window.run_store}
     if run_engines != {"gemma3:4b": "Up to date", "llama3.2:3b": "Up to date", "lfm3:1.7b": "—"}:
         raise AssertionError(f"Wrong Test engine column in Run: {run_engines}")
+    # Score (2.1.0): the one of the Overview, nothing for a model never tested.
+    overview_scores = {str(row[0]): str(row[5]) for row in window.results_store}
+    run_scores = {str(row[2]): str(row[11]) for row in window.run_store}
+    if run_scores != {**overview_scores, "lfm3:1.7b": ""} or not any("%" in score for score in run_scores.values()):
+        raise AssertionError(f"Wrong Score column in Run: {run_scores}, Overview: {overview_scores}")
     if [row[14] for row in window.results_store] != ["Up to date", "Up to date"]:
         raise AssertionError(f"Wrong Test engine column in the Overview: {[row[14] for row in window.results_store]}")
     window._populate_catalog()
@@ -459,14 +464,25 @@ def main():
         if required_model not in catalogue_names:
             raise AssertionError(f"Expected model missing from the catalogue: {required_model}")
     catalog_titles = [column.get_title() for column in window.catalog_tree.get_columns()]
-    if "Installed" not in catalog_titles or "Tested" not in catalog_titles:
-        raise AssertionError(f"Installed/Tested columns missing: {catalog_titles}")
+    if catalog_titles != ["Selection", "Family", "Model / tag", "Parameters", "Disk", "RAM", "Publisher", "Installed",
+                          "Release", "Context", "Tested", "Score"]:
+        raise AssertionError(f"Wrong columns in LLM: {catalog_titles}")
     catalog_rows = {str(row[2]): row for row in window.catalog_store}
     for name in ("gemma3:4b", "llama3.2:3b"):
         if name not in catalog_rows or catalog_rows[name][8] != "Yes":
             raise AssertionError(f"The tested tag {name} is not marked Tested")
     if catalog_rows.get("lfm3:1.7b", [None] * 9)[8] != "No":
         raise AssertionError("A tag never benchmarked is wrongly marked Tested")
+    catalog_scores = {name: row[14] for name, row in catalog_rows.items() if row[14]}
+    if catalog_scores != overview_scores:
+        raise AssertionError(f"Wrong Score column in LLM: {catalog_scores}, Overview: {overview_scores}")
+    # Best score first: the models never tested come after all the others.
+    window.catalog_sort.set_sort_column_id(14, Gtk.SortType.DESCENDING)
+    best = [llb_app.numeric_sort_key(row[14]) for row in window.catalog_sort]
+    known = [score for score in best if score is not None]
+    if not known or best[:len(known)] != sorted(known, reverse=True):
+        raise AssertionError(f"Sorting by Score does not put the best models first: {best[:5]}")
+    window.catalog_sort.set_sort_column_id(9, Gtk.SortType.ASCENDING)
     if not any(float(row[5].split()[0].replace(",", ".")) > 24.0 for row in window.catalog_store):
         raise AssertionError("The catalogue does not list the very big models (a size limit is back)")
 
@@ -873,6 +889,14 @@ def main():
     window.refresh_results()
     if next(str(row[9]) for row in window.run_store if str(row[2]) == "lfm3:1.7b") != "Yes":
         raise AssertionError("A finished test does not update the Tested column of Run")
+    # The same model tested again with the same engine: only its score changes, and it must follow in both tabs.
+    with window.db.connect() as sql:
+        sql.execute("UPDATE benchmark_results SET composite=0.425 WHERE run_id='probe-tested-run'")
+    window.refresh_results()
+    followed = [row[column] for store, column in ((window.run_store, 11), (window.catalog_store, 14))
+                for row in store if row[2] == "lfm3:1.7b"]
+    if followed != [llb_app.score_text(42.5)] * 2:
+        raise AssertionError(f"A new score does not reach Run and LLM: {followed}")
     if {str(row[2]): bool(row[0]) for row in window.run_store} != run_checks_before:
         raise AssertionError("Refreshing Tested changed the ticked boxes of Run")
 
@@ -922,6 +946,9 @@ def main():
     window.refresh_results()
     if next(str(row[9]) for row in window.run_store if str(row[2]) == "lfm3:1.7b") != "No":
         raise AssertionError("Deleting a test from the history does not turn Tested back to No in Run")
+    if any(row[column] for store, column in ((window.run_store, 11), (window.catalog_store, 14))
+           for row in store if row[2] == "lfm3:1.7b"):
+        raise AssertionError("Deleting a test from the history leaves its score in Run or LLM")
 
     # RAM and Release sliders of the LLM tab (after the measurement above, which they would distort).
     def ram_of(row):

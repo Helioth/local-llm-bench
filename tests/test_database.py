@@ -55,6 +55,20 @@ class DatabaseTests(unittest.TestCase):
                     sql.execute("INSERT INTO benchmark_results(run_id,model_name) VALUES(?,?)", (run_id, model))
             self.assertEqual(db.tested_engines(), {"a:1b": "1.3.0", "b:2b": "1.2.0"})
 
+    def test_tested_score_is_the_one_of_the_latest_completed_test(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db = BenchDatabase(Path(temp) / "history.sqlite3")
+            with db.connect() as sql:
+                for run_id, date, status, model, composite in (
+                        ("new", "2026-12-20", "completed", "a:1b", 0.625), ("old", "2026-12-10", "completed", "a:1b", 0.9),
+                        ("cut", "2026-12-21", "interrupted", "a:1b", 0.1), ("only-cut", "2026-12-21", "interrupted", "c:3b", 0.5),
+                        ("unknown", "2026-12-01", "completed", "b:2b", None)):
+                    sql.execute(
+                        "INSERT INTO benchmark_runs(run_id,run_date,llb_version,engine_version,status,models_json,out_dir,source,system_json) "
+                        "VALUES(?,?,?,?,?,?,?,?,?)", (run_id, date + "T10:00", "2.1.0", "2.0.0", status, "[]", "/tmp/" + run_id, "llb", "{}"))
+                    sql.execute("INSERT INTO benchmark_results(run_id,model_name,composite) VALUES(?,?,?)", (run_id, model, composite))
+            self.assertEqual(db.tested_scores(), {"a:1b": 62.5, "b:2b": None})
+
     def test_history_scores_follow_the_current_formula(self):
         # The summary.csv of an old version (quality mixed with code, composite with memory) is not trusted.
         with tempfile.TemporaryDirectory() as temp:

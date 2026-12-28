@@ -2,6 +2,13 @@
 
 Versions of the application. The version of the test engine is separate: results can only be compared with the same engine.
 
+## 2.1.0 — 28 December 2026
+
+The score of each model, where the models are chosen. The test engine does not change.
+
+- New column **Score**, right after Tested, in the installed models of the Run tab and in the LLM tab: the final score of the last finished test, the same as in the Overview. It is empty for a model never tested. A second click on its header puts the best models first.
+- In the LLM tab, Tested now comes after Context. The widths you gave to the columns are kept.
+
 ## 2.0.1 — 27 December 2026
 
 Bars at the bottom of the window. The test engine does not change.

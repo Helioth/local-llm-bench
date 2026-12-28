@@ -210,6 +210,9 @@ def main():
         check({"ok-b:2b", "ok-gap:3b", "old-b:8b"} <= shown, f"The Overview does not show the finished tests: {shown}")
         tested = {row[2]: row[9] for row in window.run_store}
         check(tested["ok-b:2b"] == "Yes" and tested["bad:4b"] == "No", "The Tested column does not follow")
+        scores = {row[2]: row[11] for row in window.run_store}
+        check(scores["ok-b:2b"] and scores["ok-b:2b"] in line("ok-b:2b")[8] and scores["bad:4b"] == "",
+              f"The Score column does not follow: {scores}")
 
         window.results_tree.get_selection().select_iter(window.results_sort.get_iter_first())
         pump()
