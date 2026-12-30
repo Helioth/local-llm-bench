@@ -950,8 +950,8 @@ def main():
            for row in store if row[2] == "lfm3:1.7b"):
         raise AssertionError("Deleting a test from the history leaves its score in Run or LLM")
 
-    # Models that do not write text (2.2.1): not offered in LLM, never testable in Run, but an installed one can be
-    # removed. The size of a model never hides it.
+    # Models that do not write text (2.2.1): not offered in LLM, unless installed. Run lists every installed model
+    # (2.2.3): such a model can be uninstalled there, but not tested. The size of a model never hides it.
     def offered():
         window._populate_catalog()
         return {str(row[2]): row for row in window.catalog_store}
@@ -962,18 +962,39 @@ def main():
     if {item["name"] for item in window.catalog if not item.get("no_chat")} != set(listed):
         raise AssertionError("LLM hides models that can be tested")
     installed_before = dict(window.installed)
-    window._populate_run_models()
-    if window.untestable_label.get_visible():
-        raise AssertionError("Run speaks of models that cannot be tested although there are none")
     window.installed[decision] = {"capabilities": ["decision"]}
     listed = offered()
     window._populate_run_models()
     run_names = {str(row[2]) for row in window.run_store}
     if decision not in listed or listed[decision][7] != "Yes":
         raise AssertionError("An installed model that cannot be tested can no longer be removed in LLM")
-    if run_names != set(installed_before) or not window.untestable_label.get_visible() \
-            or decision not in window.untestable_label.get_text():
-        raise AssertionError(f"Run lists a model that cannot be tested, or does not say why it is missing: {run_names}")
+    if run_names != set(window.installed):
+        raise AssertionError(f"Run does not list every installed model: {run_names}")
+    if window.run_uninstall_button.get_sensitive():
+        raise AssertionError("Uninstall is active in Run without a ticked box")
+    warnings, removals = [], []
+    window.message = lambda title, body, *_rest: warnings.append(f"{title} {body}")
+    window._uninstall = removals.append
+    try:
+        for ticked in ({decision}, {decision, "gemma3:4b"}):
+            for row in window.run_store:
+                row[0] = row[2] in ticked
+            window._update_run_actions()
+            if not all(button.get_sensitive() for button in (window.queue_add_button, window.run_uninstall_button)):
+                raise AssertionError("A model that cannot be tested must not grey out the buttons of Run")
+            window.run_uninstall_button.clicked()
+            window.queue_add_button.clicked()
+    finally:
+        del window.message, window._uninstall
+    if [set(names) for names in removals] != [{decision}, {decision, "gemma3:4b"}]:
+        raise AssertionError(f"Uninstall of Run does not act on the ticked models: {removals}")
+    if len(warnings) != 2 or not all("cannot be tested" in text and decision in text for text in warnings) \
+            or "gemma3:4b" in warnings[1]:
+        raise AssertionError(f"No clear warning for a model that cannot be tested: {warnings}")
+    if [item["model"] for item in window.queue.items] != ["gemma3:4b"]:
+        raise AssertionError(f"The queue takes a model that cannot be tested, or not the others: {window.queue.items}")
+    window.queue.remove([item["id"] for item in window.queue.items])
+    window._refresh_queue()
     window.installed = installed_before
     window._populate_run_models()
     window._populate_catalog()

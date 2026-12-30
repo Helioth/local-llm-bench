@@ -342,6 +342,12 @@ def main():
               and window.install_button.get_style_context().has_class("suggested-action"),
               "Install stays disabled during a benchmark")
         check(not window.uninstall_button.get_sensitive(), "Remove stays active during a benchmark")
+        window.run_store[0][0] = True
+        window._update_run_actions()
+        check(window.queue_add_button.get_sensitive() and not window.run_uninstall_button.get_sensitive(),
+              "Uninstall stays active in Run during a benchmark")
+        window.run_store[0][0] = False
+        window._update_run_actions()
 
         real_capacity_warnings = llb_app.install_capacity_warnings
         llb_app.install_capacity_warnings = lambda *_args: []

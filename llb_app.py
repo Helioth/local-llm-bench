@@ -39,7 +39,7 @@ from llb_catalog import (UNKNOWN_PUBLISHER, combine_catalogs, discover_catalog, 
 APP_NAME = "Local LLM Benchmark"
 ICON_NAME = "local-llm-bench"
 APP_ICON_SIZES = (16, 22, 24, 32, 48, 64, 96, 128, 256)
-APP_VERSION = "2.2.2"
+APP_VERSION = "2.2.3"
 ROOT = Path(__file__).resolve().parent
 # The program now running, compared with the files on disk to know whether a restart is needed.
 RUNNING_PROGRAM = program_fingerprint(ROOT)
@@ -1622,6 +1622,10 @@ class MainWindow(Gtk.Window):
         self.select_all_button = self._action_button(
             "Select all", "Ticks all the models shown in this table.",
             self.select_all_run_models, bar)
+        self.run_uninstall_button = self._action_button(
+            "Uninstall", "Deletes the ticked models from Ollama, after a confirmation. The reports and the history are "
+            "kept. Not possible during a test or a download.",
+            self.uninstall_run_models, bar)
         self.run_tested_filter = self._run_filter(
             "run_tested", "Tested", "Filters on the existence of at least one finished test for this exact tag.",
             (("all", "All"), ("yes", "Tested"), ("no", "Never tested")), bar)
@@ -1682,12 +1686,6 @@ class MainWindow(Gtk.Window):
         self._install_tree_selection_highlight(self.run_tree)
         self._attach_table_persistence(self.run_tree, self.run_sort, "run")
         area.pack_start(self._scroller(self.run_tree, 105, expand=True), True, True, 0)
-        # Only shown when there is something to say.
-        self.untestable_label = self._info("")
-        self.untestable_label.set_line_wrap(False)
-        self.untestable_label.set_ellipsize(Pango.EllipsizeMode.END)
-        self.untestable_label.set_no_show_all(True)
-        area.pack_start(self.untestable_label, False, False, 0)
         return area
 
     TESTED_SCORE_TIP = (f"Final score of the last finished test of this exact tag, as in the Overview: {FINAL_FORMULA}. "
@@ -1881,6 +1879,8 @@ class MainWindow(Gtk.Window):
         checked = bool(self._selected_run_models())
         self.queue_add_button.set_sensitive(checked)
         self.queue_next_button.set_sensitive(checked)
+        self.run_uninstall_button.set_sensitive(checked and not self.busy and not self.operation_busy
+                                                and not self._refresh_background and not self._closing())
         self._update_select_all_button()
 
     def _update_select_all_button(self):
@@ -1913,14 +1913,25 @@ class MainWindow(Gtk.Window):
 
     # Changes to the queue, possible at any time
     def add_to_queue(self, first=False):
-        placed, present = self.queue.add(self._selected_run_models(), first=first)
+        chosen = self._selected_run_models()
+        refused = [name for name in chosen if not self._writes_text(name)]
+        placed, present = self.queue.add([name for name in chosen if name not in refused], first=first)
         for row in self.run_store:
             row[0] = False
         where = "at the head of the queue" if first else "at the end of the queue"
         parts = [f"Placed {where}: {', '.join(placed)}"] if placed else []
         parts += [f"already in the queue: {', '.join(present)}"] if present else []
+        parts += [f"cannot be tested, not added: {', '.join(refused)}"] if refused else []
         self.log(" · ".join(parts))
         self._refresh_queue()
+        if refused:
+            one = len(refused) == 1
+            self.message(
+                "This model cannot be tested" if one else "These models cannot be tested",
+                "\n".join(f"• {name}" for name in refused)
+                + f"\n\n{'It does' if one else 'They do'} not write text, only choices, scores or vectors: Ollama refuses "
+                f"the questions of the benchmark. {'It was' if one else 'They were'} not added to the queue."
+                + (" The other ticked models were." if placed else ""))
 
     def _move_in_queue(self, step):
         self.queue.move(self._selected_queue_ids(), step)
@@ -2879,11 +2890,20 @@ class MainWindow(Gtk.Window):
                 False
             )
             return
+        self._uninstall(selected)
+
+    def uninstall_run_models(self, *_args):
+        self._uninstall(self._selected_run_models())
+
+    def _uninstall(self, selected):
+        """Deletes models from Ollama after a confirmation that names them (LLM and Run tabs)."""
         dialog = Gtk.MessageDialog(
             transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
             buttons=Gtk.ButtonsType.OK_CANCEL, text="Remove the selected models?"
         )
-        dialog.format_secondary_text("The downloaded weights will be deleted from the Ollama storage. The benchmark reports and the history are kept.")
+        dialog.format_secondary_text(
+            f"{', '.join(selected)}\n\n"
+            "The downloaded weights will be deleted from the Ollama storage. The benchmark reports and the history are kept.")
         answer = dialog.run()
         dialog.destroy()
         if answer == Gtk.ResponseType.OK:
@@ -4758,18 +4778,7 @@ class MainWindow(Gtk.Window):
             return
         previous = {row[2] for row in self.run_store if row[0]}
         self.run_store.clear()
-        names = sorted(self.installed, key=str.casefold)
-        untestable = [name for name in names if not self._writes_text(name)]
-        self.untestable_label.set_visible(bool(untestable))
-        self.untestable_label.set_text(
-            f"{len(untestable)} installed model{'s' if len(untestable) > 1 else ''} not listed, because a model that does not "
-            f"write text cannot be tested: {', '.join(untestable)}")
-        self.untestable_label.set_tooltip_text(
-            "These models only return choices, scores or vectors: Ollama refuses the questions of the benchmark. "
-            "The LLM tab can remove them:\n" + "\n".join(untestable))
-        for name in names:
-            if name in untestable:
-                continue
+        for name in sorted(self.installed, key=str.casefold):
             model = next((m for m in self.catalog if m["name"] == name), None)
             metadata = model or {}
             self.run_store.append([

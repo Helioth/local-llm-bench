@@ -2,6 +2,11 @@
 
 Versions of the application. The version of the test engine is separate: results can only be compared with the same engine.
 
+## 2.2.3 — 30 December 2026
+
+- Run tab: "Installed models" lists every installed model again, decision models included, and the line under the table is gone. If you try to add a model that cannot be tested to the queue, a message says why, and the other ticked models are added.
+- New button **Uninstall** next to them: it deletes the ticked models from Ollama, as the LLM tab does. The confirmation now names the models, in both tabs.
+
 ## 2.2.2 — 30 December 2026
 
 - The installed models are shown as soon as the window opens. When the library of ollama.com was read at the start (once a day, and at the first start of 2.2.1), their list stayed empty until the last page, for several minutes when the site is slow.
