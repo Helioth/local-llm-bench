@@ -39,7 +39,7 @@ from llb_catalog import (UNKNOWN_PUBLISHER, combine_catalogs, discover_catalog, 
 APP_NAME = "Local LLM Benchmark"
 ICON_NAME = "local-llm-bench"
 APP_ICON_SIZES = (16, 22, 24, 32, 48, 64, 96, 128, 256)
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.2.2"
 ROOT = Path(__file__).resolve().parent
 # The program now running, compared with the files on disk to know whether a restart is needed.
 RUNNING_PROGRAM = program_fingerprint(ROOT)
@@ -4660,6 +4660,7 @@ class MainWindow(Gtk.Window):
         # Synchronize the local daemon first, independently of external catalogue availability.
         try:
             found = installed_models()
+            GLib.idle_add(self._show_installed, found)  # at once: reading the library can take minutes
             self._learn_model_reasoning(found)
         except Exception as exc:
             install_error = str(exc)
@@ -4679,12 +4680,20 @@ class MainWindow(Gtk.Window):
                 if removed:
                     message += (f"{removed} MLX variant(s) removed: they only run on a Mac with an "
                                 "Apple chip. ")
-                if stats["no_chat"]:
+                if stats.get("no_chat"):
                     message += (f"{len(stats['no_chat'])} families left out: they only make decisions and do not "
                                 "write text. ")
             except Exception as exc:
                 message = f"The Ollama library cannot be read ({exc}); the previous local catalogue is kept. "
         GLib.idle_add(self._refresh_done, found, message, install_error)
+
+    def _show_installed(self, found):
+        """Shows the installed models before the end of the refresh."""
+        self.installed = found
+        self._populate_catalog()
+        self._populate_run_models()
+        self._update_run_actions()
+        return False
 
     def _refresh_done(self, found, message, error):
         # None means the Ollama query failed: preserve the last known installation state.

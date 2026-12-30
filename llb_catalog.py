@@ -30,6 +30,9 @@ RAM_FACTOR = 1.15
 RAM_RUNTIME_GB = 0.5
 HTTP_TIMEOUT = 18
 MAX_WORKERS = 8
+# A page that does not answer takes up to a minute (three attempts). Beyond this number, the site is slow or
+# refuses the requests: the pages left wait for the next scan, instead of half an hour of vain attempts.
+MAX_FAILED_PAGES = 10
 
 SKIP_FAMILY_HINTS = (
     "embed", "rerank", "whisper", "text-to-speech", "speech-to-text",
@@ -338,10 +341,17 @@ def discover_catalog(existing_models: list[dict] | None = None) -> tuple[list[di
     discovered = []
     mlx_only = set()
     errors = 0
+    failed = []
 
     def scan(family):
         slug = family["slug"]
-        html = _fetch_html(f"{OLLAMA_BASE}/library/{slug}/tags")
+        if len(failed) >= MAX_FAILED_PAGES:
+            raise RuntimeError(f"page of {slug} not read: ollama.com no longer answers")
+        try:
+            html = _fetch_html(f"{OLLAMA_BASE}/library/{slug}/tags")
+        except Exception:
+            failed.append(slug)
+            raise
         tags = parse_tag_page(html, slug)
         return select_installable_tags(slug, tags, family["card_text"]), mlx_aliases(tags)
 

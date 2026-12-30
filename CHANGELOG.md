@@ -2,6 +2,11 @@
 
 Versions of the application. The version of the test engine is separate: results can only be compared with the same engine.
 
+## 2.2.2 — 30 December 2026
+
+- The installed models are shown as soon as the window opens. When the library of ollama.com was read at the start (once a day, and at the first start of 2.2.1), their list stayed empty until the last page, for several minutes when the site is slow.
+- When ollama.com no longer answers, the reading of the library stops after ten failed pages instead of trying for up to half an hour, during which no model could be installed or removed. What was read is kept, and the rest is read at a later start.
+
 ## 2.2.1 — 30 December 2026
 
 The catalogue no longer offers models that are technically incompatible. The test engine does not change: results stay comparable.

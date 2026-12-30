@@ -68,11 +68,16 @@ def main():
     llb_app.USER_CATALOG_FILE = temp / "user-data" / "models_catalog.json"
     shutil.copy2(live_catalog, llb_app.CATALOG_FILE)
     bundled_before = llb_app.CATALOG_FILE.read_bytes()
-    llb_app.catalog_refresh_due = lambda _payload: False
-    llb_app.discover_catalog = lambda existing: ([], {
-        "families_seen": 283, "families_scanned": 240,
-        "tag_models": len(existing), "tag_pages_failed": 0
-    })
+    # The first scan, started with the window, only ends when the probe says so: a slow ollama.com.
+    library_read = threading.Event()
+    llb_app.catalog_refresh_due = lambda _payload: not library_read.is_set()
+
+    def read_library(existing):
+        library_read.wait(15)
+        return [], {"families_seen": 283, "families_scanned": 240,
+                    "tag_models": len(existing), "tag_pages_failed": 0}
+
+    llb_app.discover_catalog = read_library
 
     # The model “long” of the fake engine waits for ever at 20 measurements: closing catches it in the middle of a test.
     llb_app.SCRIPT = ROOT / "tests" / "fake_engine.py"
@@ -102,6 +107,13 @@ def main():
                 )
             if len(window.run_store) != 2:
                 raise AssertionError(f"Run list not populated: {len(window.run_store)}")
+            # The installed models are shown while the library is still being read (2.2.2).
+            if not library_read.is_set():
+                if not window._refresh_background:
+                    raise AssertionError("The scan of the start is not running: nothing was checked")
+                library_read.set()
+            if window._refresh_background:
+                return True
 
             # A private GitHub catalogue is optional; lack of gh must not suppress Ollama tags.
             window._refresh_worker(remote_catalog=True)

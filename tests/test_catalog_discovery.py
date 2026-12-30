@@ -197,6 +197,25 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual([item["name"] for item in found if not item["name"].startswith("other")], ["judge:4b"])
         self.assertFalse([url for url in read if "/kev/" in url or "/tev1/" in url])
 
+    def test_a_site_that_no_longer_answers_does_not_hold_the_scan(self):
+        index = "".join(f'<a href="/library/family{i:03}">family{i:03} model</a>' for i in range(200))
+        read = []
+
+        def fetch(url):
+            if url == llb_catalog.INDEX_URL:
+                return index
+            read.append(url)
+            slug = url.split("/")[-2]
+            if slug >= "family020":
+                raise RuntimeError("Ollama source unreachable")
+            return f'<a href="/library/{slug}:4b">{slug}:4b abcdef123456 · 3GB · 64K context window · Text input</a>'
+
+        with mock.patch.object(llb_catalog, "_fetch_html", fetch):
+            found, stats = llb_catalog.discover_catalog([])
+        self.assertLess(len(read), 20 + llb_catalog.MAX_FAILED_PAGES + llb_catalog.MAX_WORKERS)
+        # What was read is kept, and the scan is known to be incomplete: it is done again an hour later.
+        self.assertEqual((len(found), stats["tag_pages_failed"]), (20, 180))
+
     def test_models_that_ollama_refuses_to_talk_with_are_not_offered(self):
         # The size of a model never hides it: only a technical incompatibility does.
         chat, huge = {"name": "gemma3:4b", "ram_gb": 4.3}, {"name": "llama4:128x17b", "ram_gb": 282.3}
