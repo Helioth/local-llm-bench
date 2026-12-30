@@ -2,8 +2,8 @@
 
 Another program that takes several cores slows Ollama down, even at a low priority: one was seen to change
 the speeds by 20 to 57% from one pass to the other. The engine therefore waits for a quiet machine before
-the speed and the long context, records the load of the other programs in each measurement, and names in
-the report the one that got in the way.
+the speed and the long context (the other tests go first meanwhile, see test_flexible_order), records the
+load of the other programs in each measurement, and names in the report the one that got in the way.
 """
 import contextlib
 import io
@@ -144,7 +144,7 @@ class FakeProgress:
 class WaitTests(unittest.TestCase):
     BUSY = {"encoder.py": 3.9}
 
-    def wait(self, loads, minutes=15, downloads=("",)):
+    def wait(self, loads, minutes=15, downloads=("",), other_work=None):
         clock, progress, probes, checks = FakeClock(), FakeProgress(), [], []
 
         def probe():
@@ -160,7 +160,7 @@ class WaitTests(unittest.TestCase):
         with mock.patch.object(engine, "time", SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep, strftime=time.strftime)), \
                 mock.patch.object(engine, "download_in_progress", download), \
                 mock.patch.object(engine, "PROGRESS", progress), contextlib.redirect_stdout(output):
-            reason = engine.wait_for_quiet_machine("Speed pass 1", minutes, probe)
+            reason = engine.wait_for_quiet_machine("Speed pass 1", minutes, other_work, probe)
         return reason, progress.waiting, len(probes), clock.now, output.getvalue()
 
     def test_a_calm_machine_starts_at_once(self):
@@ -176,14 +176,27 @@ class WaitTests(unittest.TestCase):
         self.assertIn("waits for a quiet machine", output)
         self.assertIn("Machine quiet: Speed pass 1 starts.", output)
 
-    def test_a_machine_that_stays_busy_is_measured_anyway_and_named(self):
-        reason, waiting, probes, now, output = self.wait([self.BUSY], minutes=2)
+    def test_a_machine_that_stays_busy_leaves_the_place_to_the_other_tests(self):
+        reason, waiting, probes, now, output = self.wait([self.BUSY], minutes=2, other_work=lambda: True)
         self.assertEqual(reason, "encoder.py is using 3.9 cores")
-        self.assertEqual(waiting[-1], "", "the wait is cleared before the measurement")
+        self.assertEqual(waiting[-1], "", "the wait is cleared before the other tests")
         self.assertLessEqual(now, 2 * 60 + 2 * engine.QUIET_PROBE_S)
         self.assertGreater(probes, 4)
-        self.assertEqual(output.count("waits for a quiet machine"), 1, "one warning every two minutes")
-        self.assertIn("Measured anyway", output)
+        self.assertEqual(output.count("waits for a quiet machine"), 1, "the first notice, then one after two minutes")
+        self.assertIn("after 2 min, the other tests go first", output)
+
+    def test_without_other_tests_the_measure_waits_as_long_as_necessary(self):
+        for other_work in (None, lambda: False):
+            reason, waiting, probes, now, output = self.wait([self.BUSY] * 1000 + [{}], minutes=2, other_work=other_work)
+            self.assertEqual((reason, waiting[-1], probes), ("", "", 1001), "never measured on a busy machine")
+            self.assertGreater(now, 5 * 3600)
+            self.assertLess(output.count("waits for a quiet machine"), 12, "the notices become rare")
+            self.assertNotIn("the other tests go first", output)
+
+    def test_other_tests_added_during_a_long_wait_go_first(self):
+        answers = iter([False] * 50)
+        reason, _waiting, probes, _now, _output = self.wait([self.BUSY], minutes=2, other_work=lambda: next(answers, True))
+        self.assertEqual((reason, probes), ("encoder.py is using 3.9 cores", 51))
 
     def test_waiting_can_be_disabled(self):
         reason, waiting, probes, _now, _output = self.wait([self.BUSY], minutes=0)
@@ -198,12 +211,11 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(probes, 1, "the load of the other programs is only measured after the download")
         self.assertIn("Machine busy: Ollama download of gemma3:12b in progress", output)
 
-    def test_a_download_that_lasts_is_measured_anyway_and_named(self):
-        reason, waiting, _probes, now, output = self.wait([{}], minutes=2, downloads=("gemma3:12b",))
+    def test_a_download_that_lasts_leaves_the_place_to_the_other_tests(self):
+        reason, waiting, _probes, now, _output = self.wait([{}], minutes=2, downloads=("gemma3:12b",), other_work=lambda: True)
         self.assertEqual(reason, "Ollama download of gemma3:12b in progress")
         self.assertEqual(waiting[-1], "")
         self.assertLessEqual(now, 2 * 60 + engine.QUIET_RETRY_S)
-        self.assertIn("Measured anyway", output)
 
 
 class DisturbanceTests(unittest.TestCase):

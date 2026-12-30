@@ -172,8 +172,8 @@ def check_window_life_cycle():
 
 
 def check_window_queue():
-    isolated_run("tests/gui_queue_probe.py", marker="GUI_QUEUE_PROBE_OK scenarios=15", timeout=180)
-    return "15 scenarios: order, stop, resume, failures, downloads during a test, quiet machine"
+    isolated_run("tests/gui_queue_probe.py", marker="GUI_QUEUE_PROBE_OK scenarios=16", timeout=180)
+    return "16 scenarios: order, stop, resume, failures, downloads during a test, quiet machine, postponed speed"
 
 
 def check_window_recovery():

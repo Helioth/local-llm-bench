@@ -55,7 +55,8 @@ On Ubuntu 24.04 and later, unprivileged user namespaces can be restricted, which
 
 ## What a test measures
 
-A model is tested completely before the next one: speed, long context, the 70 questions, then the speed again. Both speed passes frame the test. If they differ by more than 10%, the result is flagged, because something else was probably using the computer. Before measuring the speed, the engine waits (15 minutes at most) for other programs and downloads to leave the machine quiet.
+A model is tested completely before the next one: speed, long context, the 70 questions, then the speed again. Both speed passes frame the test. If they differ by more than 10%, the result is flagged, because something else was probably using the computer. 
+The speed is only measured on a quiet machine, so you can keep working during a test. If other programs or a download keep the processor busy for more than 3 minutes, the questions go first, and the speed comes back as soon as the machine is quiet. A model that only misses its speed is shown as “Speed pending” and lets the next models answer their questions. When only speeds are left, the queue waits as long as necessary; the row says which program it is waiting for. On the command line, `--quiet-wait 0` measures at once, even on a busy machine.
 
 A complete test takes from half an hour for a tiny model to several hours for a large one on a processor without a graphics card.
 

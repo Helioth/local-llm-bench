@@ -7,6 +7,8 @@ without a model. The name of the model chooses its behaviour:
   cut…    loses Ollama after 30 measurements, unless there is a file “ollama-back”;
   busy…   waits for a quiet machine after 10 measurements (field “waiting”) until there is a file “quiet”,
           then writes in run_state.json which program kept the machine busy;
+  speed…  answers its 70 questions, then only misses its speed: as long as there is no file “quiet”, leaves its
+          place to the other models of LLB_QUEUE_FILE (code 76), or waits if none has questions (LLB 2.2.0);
   refuse… refuses to resume without touching the folder, like the real engine facing another protocol.
 Each launch is written in LLB_FAKE_CONTROL/launches.jsonl, the path received in LLB_DOWNLOAD_MARKER (download
 announced by the window, LLB 1.26.0) in LLB_FAKE_CONTROL/download_marker.txt, and the pid of the window
@@ -21,6 +23,9 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from llb_queue import questions_waiting  # noqa: E402
 
 TOTAL = 110
 BUSY = "encoder.py is using 3.9 cores"
@@ -71,6 +76,19 @@ with raw.open("a", encoding="utf-8") as handle:
                 time.sleep(0.02)
             event("update", done, waiting="")
             waited = True
+        if model.startswith("speed") and done == 70 and not (control / "quiet").exists() and not stop:
+            if questions_waiting(os.environ["LLB_QUEUE_FILE"]):
+                state("interrupted", postponed=BUSY)
+                event("interrupted", done, waiting="")
+                sys.exit(76)
+            if not waited:
+                event("update", done, waiting=BUSY)
+                waited = True
+            time.sleep(0.02)
+            continue
+        if waited and model.startswith("speed"):
+            event("update", done, waiting="")
+            waited = False
         if model.startswith("long") and done == 20 and not (control / "continue").exists() and not stop:
             time.sleep(0.02)
             continue

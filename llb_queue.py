@@ -152,6 +152,20 @@ def unfinished_runs(root, engine_version, known=()) -> list[tuple[str, Path]]:
     return list(dict.fromkeys(found))
 
 
+def questions_waiting(path) -> bool:
+    """True if, after the running test, this queue has a model with more than its speed left to measure.
+
+    Read by the engine while the machine is too busy for a speed measurement: it then leaves its place to
+    that model. The file is read each time, since the queue can change during a test.
+    """
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        return not payload.get("stop_after") and any(
+            row.get("state") == WAITING and not row.get("speed_only") for row in payload["items"])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
 # --------------------------------- Queue --------------------------------
 class BenchQueue:
     """Ordered list of the tests to run. Each change is recorded at once."""
@@ -159,6 +173,7 @@ class BenchQueue:
     def __init__(self, path):
         self.path = Path(path)
         self.items: list[dict] = []
+        self.stop_after = False  # the queue stops after the running test: no other model will take its place
         self.problem = ""
         self._load()
 
@@ -199,12 +214,13 @@ class BenchQueue:
             "remaining_s": values.get("remaining_s"),       # remaining time estimated by the engine when it stopped
             "finished_at": values.get("finished_at"),
             "note": str(values.get("note") or ""),          # result or reason of a failure
+            "speed_only": bool(values.get("speed_only")),   # only the speed is left, it waits for a quiet machine
         }
 
     def save(self):
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            write_json(self.path, {"version": 1, "items": self.items})
+            write_json(self.path, {"version": 1, "stop_after": self.stop_after, "items": self.items})
         except OSError as exc:
             # Full disk, for instance: the queue goes on in memory and the application says so.
             self.problem = f"queue not saved ({exc})"
@@ -219,8 +235,11 @@ class BenchQueue:
     def running(self):
         return next((item for item in self.items if item["state"] == RUNNING), None)
 
-    def next_item(self):
-        return next(iter(self.waiting()), None)
+    def next_item(self, machine_busy=False):
+        """Next test to run. On a busy machine, the models that only miss their speed let the others go first."""
+        waiting = self.waiting()
+        ready = [item for item in waiting if not item["speed_only"]] if machine_busy else []
+        return next(iter(ready or waiting), None)
 
     def folders(self):
         return [item["folder"] for item in self.items if item["folder"]]
@@ -314,8 +333,18 @@ class BenchQueue:
             self.save()
         return item
 
+    def set_stop_after(self, stop):
+        self.stop_after = bool(stop)
+        self.save()
+
     def start(self, item_id, folder):
-        return self._update(item_id, state=RUNNING, folder=str(folder), note="", measured=count_measures(folder))
+        item = self.get(item_id)
+        speed_only = item["speed_only"] and item["folder"] == str(folder)  # another folder: from scratch
+        # The running test stays before those that wait, even if postponed ones were ahead of it.
+        self.items.remove(item)
+        self.items.insert(self._first_waiting(), item)
+        return self._update(item_id, state=RUNNING, folder=str(folder), note="", speed_only=speed_only,
+                            measured=count_measures(folder))
 
     def progress(self, item_id, measured, total, fraction, remaining_s):
         """Progress of the running test, kept in memory: writing it at each question would be useless,
@@ -330,6 +359,18 @@ class BenchQueue:
         """Test stopped before the end: it waits again, first in line, with its measurements."""
         item = self.get(item_id)
         return self._update(item_id, state=WAITING, note=note, measured=count_measures(item["folder"]))
+
+    def postpone(self, item_id, note):
+        """Only the speed is left and the machine is busy: the test waits again, after those already in the
+        same situation and before the others. Postponed once more, it keeps its place: the first one."""
+        item = self.get(item_id)
+        self.items.remove(item)
+        position = self._first_waiting()
+        while not item["speed_only"] and position < len(self.items) and self.items[position]["speed_only"]:
+            position += 1
+        self.items.insert(position, item)
+        return self._update(item_id, state=WAITING, speed_only=True, note=note,
+                            measured=count_measures(item["folder"]))
 
     def finish(self, item_id, note=""):
         item = self.get(item_id)

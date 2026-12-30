@@ -110,6 +110,61 @@ class EditingTests(QueueCase):
         self.assertEqual((self.queue.items[0]["folder"], self.queue.items[0]["measured"]), ("", 0))
 
 
+class BusyMachineTests(QueueCase):
+    """A model that only misses its speed leaves its place to the others while the machine is busy."""
+
+    def queue_with(self, *models):
+        queue = llb_queue.BenchQueue(self.path)
+        queue.add(models)
+        return queue
+
+    def postpone_next(self, queue, machine_busy):
+        item = queue.next_item(machine_busy)
+        queue.start(item["id"], item["folder"] or self.root / item["model"].replace(":", "-"))
+        self.assertEqual([row["state"] for row in queue.items].index("running"), 0, "the running test comes first")
+        queue.postpone(item["id"], "busy")
+        return item["model"]
+
+    def test_postponed_models_keep_their_order_and_come_back_first_on_a_quiet_machine(self):
+        queue = self.queue_with("a:1b", "b:2b", "c:3b", "d:4b")
+        self.assertEqual([self.postpone_next(queue, busy) for busy in (False, True, True)], ["a:1b", "b:2b", "c:3b"])
+        self.assertEqual([item["model"] for item in queue.items], ["a:1b", "b:2b", "c:3b", "d:4b"])
+        self.assertEqual(queue.next_item(True)["model"], "d:4b")
+        self.assertEqual(queue.next_item()["model"], "a:1b")
+        self.assertEqual(self.postpone_next(queue, False), "a:1b")
+        self.assertEqual([item["model"] for item in queue.items], ["a:1b", "b:2b", "c:3b", "d:4b"],
+                         "postponed once more, a model keeps its place")
+        again = llb_queue.BenchQueue(self.path)
+        self.assertEqual([item["speed_only"] for item in again.items], [True, True, True, False])
+        again.remove([again.items[3]["id"]])
+        self.assertEqual(again.next_item(True)["model"], "a:1b", "only speeds are left: the first one waits")
+
+    def test_the_engine_knows_whether_other_models_have_questions(self):
+        self.assertFalse(llb_queue.questions_waiting(None))
+        self.assertFalse(llb_queue.questions_waiting(self.root / "missing.json"))
+        queue = self.queue_with("a:1b", "b:2b")
+        first, second = queue.items
+        queue.start(first["id"], self.root / "a")
+        self.assertTrue(llb_queue.questions_waiting(self.path))
+        queue.set_stop_after(True)
+        self.assertFalse(llb_queue.questions_waiting(self.path), "no other model runs after this one")
+        queue.set_stop_after(False)
+        queue.postpone(second["id"], "busy")
+        self.assertFalse(llb_queue.questions_waiting(self.path), "the other model only misses its speed too")
+        for damaged in ("", "{", "[]", '{"items": 3}', '{"items": [3]}'):
+            self.path.write_text(damaged, encoding="utf-8")
+            self.assertFalse(llb_queue.questions_waiting(self.path), damaged)
+
+    def test_a_test_started_again_from_scratch_no_longer_misses_only_its_speed(self):
+        queue = self.queue_with("a:1b")
+        self.postpone_next(queue, False)
+        item = queue.items[0]
+        self.assertTrue(queue.start(item["id"], item["folder"])["speed_only"])
+        queue.release(item["id"])
+        self.assertTrue(item["speed_only"], "stopped while it was waiting: the questions are still done")
+        self.assertFalse(queue.start(item["id"], self.root / "other")["speed_only"])
+
+
 class PersistenceTests(QueueCase):
     def test_every_change_survives_a_restart(self):
         self.queue.add(["a", "b", "c"])

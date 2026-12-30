@@ -2,6 +2,16 @@
 
 Versions of the application. The version of the test engine is separate: results can only be compared with the same engine.
 
+## 2.2.0 — 30 December 2026
+
+The order of the tests adapts to what you do on the computer. The questions, the measurements and the marking do not change: results stay comparable, and the version of the test engine is the same.
+
+- When other programs or a download keep the machine busy for more than 3 minutes, the questions go first. The speed and the long context come back as soon as the machine has been quiet for a minute, even in the middle of the questions. The engine used to wait up to 15 minutes before each of them, doing nothing.
+- When only the speed of a model is left and the machine is still busy, the queue goes on with the questions of the next models. The model is shown as **Speed pending** and finishes later, with the measurements already made.
+- The speed is never measured on a busy machine any more: it used to be measured anyway after 15 minutes. When nothing but speeds is left, the queue waits as long as necessary and names the program it is waiting for. On the command line, `--quiet-wait 0` still measures at once.
+- If you start working during a speed pass, it stops after the current measurement and goes on later.
+- The report says when most questions were answered on a busy machine: their marks do not depend on it, but the time of a complete answer, a quarter of the speed score, may be too long.
+
 ## 2.1.0 — 28 December 2026
 
 The score of each model, where the models are chosen. The test engine does not change.

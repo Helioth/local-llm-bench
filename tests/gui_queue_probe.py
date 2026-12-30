@@ -19,7 +19,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from fake_ollama import FakeOllama  # noqa: E402
 from probe_isolation import require_isolated_home  # noqa: E402
 
-INSTALLED = ["ok-a:1b", "ok-b:2b", "ok-gap:3b", "bad:4b", "cut:5b", "long:6b", "old-a:7b", "old-b:8b", "busy:9b"]
+INSTALLED = ["ok-a:1b", "ok-b:2b", "ok-gap:3b", "bad:4b", "cut:5b", "long:6b", "old-a:7b", "old-b:8b", "busy:9b",
+             "speed-a:1b", "speed-b:2b"]
 
 
 def check(condition, message):
@@ -534,13 +535,46 @@ def main():
               and "speed measured while encoder.py was using 3.9 cores" in note, f"Final note: {note}")
         check(not window._quiet_wait, "The wait stays displayed after the test")
 
-        # 15. Only one window manages the queue.
+        # 15. Machine still busy once the questions are answered: the model leaves its place to the next ones,
+        #     which answer theirs; a model added during the last wait goes first too; the speeds come last.
+        (control / "quiet").unlink()
+        window.queue.remove([item["id"] for item in window.queue.items])
+        window._refresh_queue()
+        first = len(launches())
+        for model in ("speed-a:1b", "speed-b:2b", "ok-a:1b"):  # added one by one: this is the order of the queue
+            tick(model)
+            click(window.queue_add_button)
+        click(window.run_button)
+        wait(lambda: line("ok-a:1b")[3] == "Finished" and "quiet machine: " in line("speed-a:1b")[8],
+             "end of the questions on a busy machine")
+        check([row["model"] for row in launches()[first:]] == ["speed-a:1b", "speed-b:2b", "ok-a:1b", "speed-a:1b"],
+              f"Order on a busy machine: {launches()[first:]}")
+        check(line("speed-a:1b")[3] == "Running" and line("speed-b:2b")[3] == "Speed pending"
+              and line("speed-b:2b")[5] == "70 / 110"
+              and line("speed-b:2b")[8] == "Speed left to measure on a quiet machine (encoder.py is using 3.9 cores)",
+              f"Postponed speed: {lines()} · {line('speed-b:2b')[8]}")
+        click(window.stop_after_button)
+        tick("ok-b:2b")
+        click(window.queue_add_button)
+        pump(0.3)
+        check(line("speed-a:1b")[3] == "Running", "A planned stop does not keep the current model")
+        click(window.stop_after_button)
+        wait(lambda: line("ok-b:2b")[3] == "Finished" and "quiet machine: " in line("speed-a:1b")[8],
+             "model added while the speed was waiting")
+        check(launches()[-1]["model"] == "speed-a:1b" and launches()[-1]["from"] == 70, f"Resumed: {launches()[-1]}")
+        (control / "quiet").touch()
+        wait(lambda: not window.queue_active, "speeds on a quiet machine")
+        check([state for _model, state in lines()] == ["Finished"] * 4, f"End of the queue: {lines()}")
+        check([row["model"] for row in launches()[first + 4:]] == ["ok-b:2b", "speed-a:1b", "speed-b:2b"],
+              f"Order once the machine is quiet: {launches()[first + 4:]}")
+
+        # 16. Only one window manages the queue.
         lock = llb_app.acquire_instance_lock()
         check(lock is not None and llb_app.acquire_instance_lock() is None, "Two windows can manage the same queue")
         lock.close()
         window.destroy()
         pump()
-        print(f"GUI_QUEUE_PROBE_OK scenarios=15 launches={len(launches())} history={len(BenchDatabase(llb_app.DATABASE_FILE).results(latest_only=False))}",
+        print(f"GUI_QUEUE_PROBE_OK scenarios=16 launches={len(launches())} history={len(BenchDatabase(llb_app.DATABASE_FILE).results(latest_only=False))}",
               flush=True)
         return 0
     except Exception as exc:

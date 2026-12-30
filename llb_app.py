@@ -39,7 +39,7 @@ from llb_catalog import (UNKNOWN_PUBLISHER, combine_catalogs, discover_catalog, 
 APP_NAME = "Local LLM Benchmark"
 ICON_NAME = "local-llm-bench"
 APP_ICON_SIZES = (16, 22, 24, 32, 48, 64, 96, 128, 256)
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 ROOT = Path(__file__).resolve().parent
 # The program now running, compared with the files on disk to know whether a restart is needed.
 RUNNING_PROGRAM = program_fingerprint(ROOT)
@@ -750,6 +750,7 @@ class MainWindow(Gtk.Window):
         self._stop_requested = False
         self.queue = BenchQueue(QUEUE_FILE)
         self.queue_active = False        # the queue is running its tests one after another
+        self._machine_busy = False       # the last test left its place: machine too busy to measure its speed
         self.queue_notice = ""           # reason of the last stop, shown above the queue
         self._stop_after_model = False
         self._run_error = ""
@@ -1526,8 +1527,8 @@ class MainWindow(Gtk.Window):
                  "to the History at once. Plug a laptop in: a test takes from 30 minutes to several hours.")
     START_DURING_DOWNLOAD_TIP = ("The benchmark can start during an Ollama download. "
                                  "Each operation has its own progress bar. The speed and long-context measurements "
-                                 "wait for the end of the download, which would distort them (15 minutes at "
-                                 "most, otherwise the measurement is made and flagged).")
+                                 "wait for the end of the download, which would distort them; the questions go "
+                                 "first meanwhile.")
 
     def _build_queue_area(self):
         area = self._run_area()
@@ -1574,7 +1575,8 @@ class MainWindow(Gtk.Window):
         for index, title, width, tip in (
             (1, "No.", 45, "Order in which the waiting models will run."),
             (2, "Model / tag", 210, "Exact identifier of the Ollama model, tag included."),
-            (3, "State", 110, "Waiting, to resume (already started), running, finished or failed."),
+            (3, "State", 110, "Waiting, to resume (already started), speed pending (only the speed is left, it waits for a "
+                              "quiet machine), running, finished or failed."),
             (5, "Progress", 170, "Measurements made out of those of a full test. The bar follows the time: "
                                  "the longest measurements count for more."),
             (6, "Time left", 125, "Estimate. A model already tested uses the duration of its last test. For a model "
@@ -1761,7 +1763,8 @@ class MainWindow(Gtk.Window):
                 if item["finished_at"]:
                     end = format_end(datetime.fromisoformat(item["finished_at"]).replace(tzinfo=None), now)
             else:
-                label = "Running" if state == RUNNING else ("To resume" if item["measured"] else "Waiting")
+                label = ("Running" if state == RUNNING else "Speed pending" if item["speed_only"]
+                         else "To resume" if item["measured"] else "Waiting")
                 if state == RUNNING and self._quiet_wait:
                     # Passing note, never saved in the queue.
                     note = "Waiting for a quiet machine: " + self._quiet_wait
@@ -2014,19 +2017,22 @@ class MainWindow(Gtk.Window):
         self.output_notebook.set_current_page(0)
         self._stop_requested = self._stop_after_model = self._close_after_benchmark = False
         self.queue_notice = ""
+        self._machine_busy = False
+        self.queue.set_stop_after(False)
         self.queue_active = True
         self.log(f"Queue started · {len(self.queue.waiting())} model(s) waiting.")
         self._run_next_model()
 
     def toggle_stop_after_model(self, *_args):
         self._stop_after_model = not self._stop_after_model
+        self.queue.set_stop_after(self._stop_after_model)
         self.log("The queue will stop after the current model." if self._stop_after_model
                  else "Planned stop cancelled: the queue will go on.")
         self._refresh_queue()
 
     def _run_next_model(self):
-        """Starts the first waiting model; the queue stays active from one model to the next."""
-        item = self.queue.next_item()
+        """Starts the next waiting model; the queue stays active from one model to the next."""
+        item = self.queue.next_item(self._machine_busy)
         model, folder = item["model"], Path(item["folder"]) if item["folder"] else None
         if folder and str(read_state(folder).get("engine_version") or ENGINE_VERSION) != ENGINE_VERSION:
             self.log(f"{model}: measurements of another version of the test engine, the test starts from scratch.")
@@ -2041,7 +2047,8 @@ class MainWindow(Gtk.Window):
         threading.Thread(target=self._benchmark_worker, args=(item["id"], model, folder, previous), daemon=True).start()
 
     def _benchmark_worker(self, item_id, model, folder, previous=None):
-        """Tests one model. Outcome: done, stopped (on request), ollama (service missing) or failed."""
+        """Tests one model. Outcome: done, postponed (only the speed is left, machine busy), stopped (on
+        request), ollama (service missing) or failed."""
         outcome, reason, process = "failed", "", None
         try:
             try:
@@ -2059,6 +2066,7 @@ class MainWindow(Gtk.Window):
             env["PYTHONUNBUFFERED"] = "1"
             env["LLB_APP_VERSION"] = APP_VERSION
             env["LLB_DOWNLOAD_MARKER"] = str(DOWNLOAD_MARKER_FILE)
+            env["LLB_QUEUE_FILE"] = str(QUEUE_FILE)  # on a busy machine, the engine leaves its place to other models
             env["LLB_PARENT_PID"] = str(os.getpid())  # the engine stops if this window disappears
             self.run_process = process = subprocess.Popen(
                 command, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -2075,6 +2083,8 @@ class MainWindow(Gtk.Window):
                 self.db.record_folder(folder, APP_VERSION, status="completed", engine_version=ENGINE_VERSION,
                                       model_digests={model: installed[model].get("digest", "")})
                 outcome = "done"
+            elif code == 76:
+                outcome, reason = "postponed", str(state.get("postponed") or "machine busy")
             elif self._stop_requested or code == 130:
                 outcome = "stopped"
             elif code == 75:
@@ -2212,6 +2222,7 @@ class MainWindow(Gtk.Window):
         """End of a model: updates the queue and the History, then goes on to the next one or stops."""
         model = self.queue.get(item_id)["model"]
         if outcome == "done":
+            self._machine_busy = False  # its last speed pass has just been measured
             note = ""
             try:
                 self.test_durations = self.db.test_durations()
@@ -2229,6 +2240,10 @@ class MainWindow(Gtk.Window):
             reason = self._run_error or reason
             self.queue.fail(item_id, reason)
             self.log(f"Test failed · {model} · {reason}")
+        elif outcome == "postponed":
+            self._machine_busy = True
+            self.queue.postpone(item_id, f"Speed left to measure on a quiet machine ({reason})")
+            self.log(f"Speed postponed · {model} · {reason} · the other models go first.")
         else:
             self.queue.release(item_id)
             if outcome == "ollama":

@@ -7,12 +7,14 @@ This document describes the protocol that produced the results. It is archived w
 
 ## Overall organisation
 
-The models are tested one after the other. Each of them goes through every step, in this order, before the next one:
+The models are tested one after the other. On a quiet machine, each of them goes through every step, in this order, before the next one:
 1. **Speed, first pass**: loading, latency and rates.
 2. **Long context**: search for a piece of information in texts of various sizes and positions.
 3. **Quality**: the tests of the catalogue below.
 4. **Speed, second pass**: the same measurements, made again at the end of the test.
 5. **Analysis**: scores and report of the model.
+
+When other programs keep the machine busy, the questions go first and the speed waits for a quiet machine (see “System resource measurements”). The questions, the measurements and the marking stay the same.
 
 Memory, RAM, swap, RSS, VRAM and temperature are recorded during the measuring phases where they are available; they are not an additional series of questions.
 
@@ -57,7 +59,7 @@ The Python, Bash, Fortran 90 and MC68000 tests are run only by their own checker
 
 The measurements are made during the speed and context phases: size of the model loaded by Ollama, RSS of the Ollama processes, RAM used, swap, VRAM if nvidia-smi is available, GPU/CPU activity and accessible temperatures. A measurement that the machine does not support stays unavailable; it is not invented.
 
-Another program that keeps the processor busy slows Ollama down, even at a low priority. Before the speed and the long context, the engine therefore waits up to 15 minutes (--quiet-wait) for a quiet machine: no other program above one core, no more than two cores for all of them together, and no Ollama download started by LLB (Ollama does the downloading: its load, left out of that of the other programs, is announced by the interface). Each measurement notes the load of the other programs and a possible download; if at least two measurements were made on a busy machine, the report and the queue name the program or the download responsible: the speed score should be checked by running the test again.
+Another program that keeps the processor busy slows Ollama down, even at a low priority. The speed and the long context are therefore only measured on a quiet machine: no other program above one core, no more than two cores for all of them together, and no Ollama download started by LLB (Ollama does the downloading: its load, left out of that of the other programs, is announced by the interface). If the machine is still busy after 3 minutes (--quiet-wait), the questions go first, and the speed comes back once the machine has been quiet for a minute. When only the speed of a model is left, the next models answer their questions meanwhile. When nothing but speeds is left, the engine waits as long as necessary. A pass during which the machine becomes busy stops after the current measurement and goes on later. Each measurement notes the load of the other programs and a possible download; if at least two measurements were made on a busy machine, the report and the queue name the program or the download responsible: the speed score should be checked by running the test again.
 
 ### 5. Statistical analysis and final score
 

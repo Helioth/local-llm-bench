@@ -61,7 +61,7 @@ import unicodedata
 from pathlib import Path
 from llb_ollama import DEFAULT_HOST, normalize_host, same_host
 from llb_progress import ProgressEstimator
-from llb_queue import new_run_folder, read_records, read_state, split_campaign
+from llb_queue import new_run_folder, questions_waiting, read_records, read_state, split_campaign
 import urllib.error
 import urllib.request
 
@@ -74,6 +74,7 @@ DEFAULT_MODELS = ["gemma3:4b", "granite4.2:3b", "lfm3:1.7b"]
 
 EXIT_INTERRUPTED = 130
 EXIT_OLLAMA_DOWN = 75    # the model is not to blame: the test can be resumed when Ollama answers
+EXIT_POSTPONED = 76      # only the speed is left, on a busy machine: other models can be tested meanwhile
 OLLAMA_WAIT_S = 60       # time given to Ollama to restart before the test stops
 
 
@@ -260,8 +261,8 @@ def _estimated_output_tokens(task, thinking=False):
 
 
 def model_steps(args, phases):
-    """Steps of the test of a model, in order. The second speed pass comes last: several tens of minutes
-    apart, the two passes reveal a distorted measurement."""
+    """Steps of the test of a model, in order on a quiet machine (run_steps changes it on a busy one). The
+    second speed pass comes last: several tens of minutes apart, the two passes reveal a distorted measurement."""
     steps = [("speed", 1)] if "speed" in phases else []
     steps += [(phase, None) for phase in ("ctx", "quality") if phase in phases]
     return steps + [("speed", number) for number in range(2, args.speed_passes + 1) if "speed" in phases]
@@ -628,11 +629,14 @@ def gpu_used_mb():
 # ---- other programs: a speed measurement only makes sense on a quiet machine ----
 QUIET_PROGRAM_LIMIT = 1.0    # cores used by one other program
 QUIET_TOTAL_LIMIT = 2.0      # cores used by all the other programs together
-QUIET_WAIT_MINUTES = 15      # longest wait before each speed pass and the long context
+QUIET_WAIT_MINUTES = 3       # time given to a busy machine before the other tests go first
+QUIET_AGAIN_S = 60.0         # questions answered on a quiet machine before a postponed speed comes back
 QUIET_PROBE_S = 3.0          # duration of one load measurement
 QUIET_RETRY_S = 20.0         # time between two measurements while waiting
-QUIET_NOTICE_S = 120.0       # the log mentions the wait again at most every two minutes
+QUIET_NOTICE_S = 120.0       # the log mentions the wait again after two minutes, then less and less often
+QUIET_NOTICE_MAX_S = 3600.0
 DOWNLOAD_MARKER_ENV = "LLB_DOWNLOAD_MARKER"  # file in which the interface announces an Ollama download
+QUEUE_FILE_ENV = "LLB_QUEUE_FILE"  # queue of the interface: tells whether other models have questions to answer
 # Interpreters: the program is the script they run (“python ocr_pipeline.py” → ocr_pipeline.py).
 _INTERPRETERS = re.compile(r"^(?:python[\d.]*|pypy[\d.]*|perl|ruby|node|nodejs|bash|sh|dash|zsh|java|php[\d.]*|Rscript|julia)$")
 try:
@@ -795,40 +799,62 @@ def quiet_reason(probe=machine_load):
     return download_reason(download_in_progress()) or busy_reason(probe())
 
 
-def wait_for_quiet_machine(what, max_minutes=QUIET_WAIT_MINUTES, probe=machine_load):
+def wait_for_quiet_machine(what, minutes=QUIET_WAIT_MINUTES, other_work=None, probe=machine_load):
     """Waits until the other programs leave the machine quiet before a speed measurement.
 
     An Ollama download started by LLB counts as a busy machine (download_in_progress).
 
-    Returns "" if the machine is quiet, otherwise the reason still valid after max_minutes: the
-    measurement is then made anyway, and the reason is noted. The interface sees the wait in the
-    progress events (“waiting” field).
+    Returns "" once the machine is quiet. If it is still busy after `minutes` and other_work() says that
+    other tests can run meanwhile, returns the reason: the speed is postponed. Without other tests, the
+    wait lasts as long as necessary: a speed is never measured on a busy machine. The interface sees the
+    wait in the progress events (“waiting” field).
     """
-    if max_minutes <= 0:
+    if minutes <= 0:
         return ""  # waiting turned off: each measurement still notes the load of the other programs
     reason = quiet_reason(probe)
     if not reason:
         return ""
-    deadline = time.monotonic() + 60 * max_minutes
-    noticed = None
+    deadline = time.monotonic() + 60 * minutes
+    noticed, pause = None, QUIET_NOTICE_S
     try:
         while reason:
             now = time.monotonic()
-            if now >= deadline:
-                warn(f"Machine still busy after {max_minutes:g} min: {reason}. Measured anyway, with a note.")
+            other = other_work is not None and other_work()
+            if other and now >= deadline:
                 return reason
-            if noticed is None or now - noticed >= QUIET_NOTICE_S:
-                warn(f"Machine busy: {reason}. {what} waits for a quiet machine (at most {max_minutes:g} min)…")
+            if noticed is None or now - noticed >= pause:
+                warn(f"Machine busy: {reason}. {what} waits for a quiet machine"
+                     + (f" (after {minutes:g} min, the other tests go first)…" if other else "…"))
+                if noticed is not None:
+                    pause = min(2 * pause, QUIET_NOTICE_MAX_S)
                 noticed = now
             if PROGRESS is not None:
                 PROGRESS.emit_state("update", waiting=reason)
-            time.sleep(max(0.0, min(QUIET_RETRY_S - QUIET_PROBE_S, deadline - time.monotonic())))
+            left = deadline - time.monotonic()
+            time.sleep(min(QUIET_RETRY_S - QUIET_PROBE_S, left if left > 0 else QUIET_RETRY_S))
             reason = quiet_reason(probe)
         ok(f"Machine quiet: {what} starts.")
         return ""
     finally:
         if PROGRESS is not None:
             PROGRESS.emit_state("update", waiting="")
+
+
+def disturbed(record):
+    """True if another program or a download kept the machine busy during this call."""
+    return bool(record.get("download") or (record.get("foreign_top_cpu") or 0) >= QUIET_PROGRAM_LIMIT
+                or (record.get("foreign_cpu") or 0) >= QUIET_TOTAL_LIMIT)
+
+
+def busy_again(record, args):
+    """True if the machine became busy during the speed measurement just made, and still is: the next
+    ones wait. The load is only measured again (3 s) after a disturbed measurement."""
+    if getattr(args, "quiet_wait", QUIET_WAIT_MINUTES) <= 0 or not record or not disturbed(record):
+        return False
+    reason = quiet_reason()
+    if reason:
+        warn(f"Machine busy again: {reason}. The next speed measurements wait.")
+    return bool(reason)
 
 
 class Sampler(threading.Thread):
@@ -2662,12 +2688,14 @@ def write_test_descriptions(tasks, output_paths):
         "",
         "## Overall organisation",
         "",
-        "The models are tested one after the other. Each of them goes through every step, in this order, before the next one:",
+        "The models are tested one after the other. On a quiet machine, each of them goes through every step, in this order, before the next one:",
         "1. **Speed, first pass**: loading, latency and rates.",
         "2. **Long context**: search for a piece of information in texts of various sizes and positions.",
         "3. **Quality**: the tests of the catalogue below.",
         "4. **Speed, second pass**: the same measurements, made again at the end of the test.",
         "5. **Analysis**: scores and report of the model.",
+        "",
+        "When other programs keep the machine busy, the questions go first and the speed waits for a quiet machine (see “System resource measurements”). The questions, the measurements and the marking stay the same.",
         "",
         "Memory, RAM, swap, RSS, VRAM and temperature are recorded during the measuring phases where they are available; they are not an additional series of questions.",
         "",
@@ -2712,7 +2740,7 @@ def write_test_descriptions(tasks, output_paths):
         "",
         "The measurements are made during the speed and context phases: size of the model loaded by Ollama, RSS of the Ollama processes, RAM used, swap, VRAM if nvidia-smi is available, GPU/CPU activity and accessible temperatures. A measurement that the machine does not support stays unavailable; it is not invented.",
         "",
-        f"Another program that keeps the processor busy slows Ollama down, even at a low priority. Before the speed and the long context, the engine therefore waits up to {QUIET_WAIT_MINUTES} minutes (--quiet-wait) for a quiet machine: no other program above one core, no more than two cores for all of them together, and no Ollama download started by LLB (Ollama does the downloading: its load, left out of that of the other programs, is announced by the interface). Each measurement notes the load of the other programs and a possible download; if at least two measurements were made on a busy machine, the report and the queue name the program or the download responsible: the speed score should be checked by running the test again.",
+        f"Another program that keeps the processor busy slows Ollama down, even at a low priority. The speed and the long context are therefore only measured on a quiet machine: no other program above one core, no more than two cores for all of them together, and no Ollama download started by LLB (Ollama does the downloading: its load, left out of that of the other programs, is announced by the interface). If the machine is still busy after {QUIET_WAIT_MINUTES} minutes (--quiet-wait), the questions go first, and the speed comes back once the machine has been quiet for a minute. When only the speed of a model is left, the next models answer their questions meanwhile. When nothing but speeds is left, the engine waits as long as necessary. A pass during which the machine becomes busy stops after the current measurement and goes on later. Each measurement notes the load of the other programs and a possible download; if at least two measurements were made on a busy machine, the report and the queue name the program or the download responsible: the speed score should be checked by running the test again.",
         "",
         "### 5. Statistical analysis and final score",
         "",
@@ -2810,12 +2838,11 @@ def line_metrics(r):
 
 
 def speed_pass(api, args, store, model, p):
+    """Measures a speed pass. Returns False if it stops on the way because the machine became busy: it
+    then goes on where it stopped, after a new unloading and warm-up."""
     title(f"SPEED · {model} · pass {p}/{args.speed_passes}")
     prompts = speed_prompts(args)
-    keys = ([f"speed|{model}|p{p}|cold|0", f"speed|{model}|p{p}|sustained|1"]
-            + [f"speed|{model}|p{p}|{name}|{run}" for name, _, _ in prompts for run in range(1, args.speed_runs + 1)])
-    if not all(store.has(k) for k in keys):
-        wait_for_quiet_machine(f"Speed pass {p}", getattr(args, "quiet_wait", QUIET_WAIT_MINUTES))
+    last = None  # last measurement made by this call
     tracked_unload(f"unload|speed|{model}|p{p}", api)
     key = f"speed|{model}|p{p}|cold|0"
     if store.has(key):
@@ -2826,7 +2853,7 @@ def speed_pass(api, args, store, model, p):
         r = tracked_call(key, api, model, "Reply only: OK.", base_opts(args, 8), args)
         if r.get("error"):
             raise RuntimeError(f"Ollama cannot load {model}: {r['error']}")
-        rec = mk_rec("speed", model, "cold", r, pass_number=p, run=0)
+        rec = last = mk_rec("speed", model, "cold", r, pass_number=p, run=0)
         store.put(key, rec)
         ok(f"loaded in {rec['load_s']:.2f}s (wall {rec['wall']:.2f}s) · model memory {fmb(rec['peak_size'])} "
            f"· GPU share {fnum(100 * rec['peak_vram'] / rec['peak_size'], 0) + '%' if rec['peak_size'] else '—'}")
@@ -2841,8 +2868,10 @@ def speed_pass(api, args, store, model, p):
                 rec = store.get(key)
                 tag = "(resumed)"
             else:
+                if busy_again(last, args):
+                    return False
                 r = tracked_call(key, api, model, nonce() + prompt, base_opts(args, npred), args)
-                rec = mk_rec("speed", model, name, r, pass_number=p, run=run)
+                rec = last = mk_rec("speed", model, name, r, pass_number=p, run=run)
                 store.put(key, rec)
                 tag = ""
             say(f"  {prog.tick()}  {bold(name.ljust(14))} run {run}/{args.speed_runs}, {line_metrics(rec)} {tag}")
@@ -2850,6 +2879,8 @@ def speed_pass(api, args, store, model, p):
     if store.has(key):
         rec = store.get(key)
     else:
+        if busy_again(last, args):
+            return False
         step("Sustained rate test (long generation, reveals throttling) …")
         r = tracked_call(key, api, model, nonce() + "Write a very long science fiction short story (at least 1500 words) about an abandoned orbital station.",
                              base_opts(args, 1500), args)
@@ -2857,6 +2888,7 @@ def speed_pass(api, args, store, model, p):
         store.put(key, rec)
     say(f"  {prog.tick()}  {bold('sustained'.ljust(14))} {line_metrics(rec)}, T° max {fnum(rec['peak_temp'], 0)}°C")
     print_speed_snapshot(store, [model], p)
+    return True
 
 
 def print_speed_snapshot(store, models, p=None):
@@ -2885,10 +2917,10 @@ def ctx_depths(args):
 
 
 def ctx_phase(api, args, store, model):
+    """Measures the long context. Returns False if it stops on the way, like speed_pass."""
     title(f"LONG CONTEXT · {model} (num_ctx={args.ctx})")
     cases = [(s, d) for s in ctx_sizes(args) for d in ctx_depths(args)]
-    if not all(store.has(f"ctx|{model}|{size}|{depth}") for size, depth in cases):
-        wait_for_quiet_machine("The long context", getattr(args, "quiet_wait", QUIET_WAIT_MINUTES))
+    last = None  # last measurement made by this call
     tracked_unload(f"unload|ctx|{model}", api)
     tracked_call(f"warmup|ctx|{model}", api, model, "Say hello.", base_opts(args, 10), args,
                  think_override=False)
@@ -2899,6 +2931,8 @@ def ctx_phase(api, args, store, model):
             rec = store.get(key)
             tag = "(resumed)"
         else:
+            if busy_again(last, args):
+                return False
             hay, code, decoy = make_haystack(size, depth, seed=size + int(depth * 100))
             prompt = (nonce() + "Read the following text carefully, then answer the question.\n\n" + hay +
                       "\n\nQuestion: what is the access code of the safe of the Lausanne branch? Reply only with the code.")
@@ -2907,7 +2941,7 @@ def ctx_phase(api, args, store, model):
             r = tracked_call(key, api, model, prompt, base_opts(args, 40), args, think_override=False)
             ans = clean(r["content"]).upper()
             good = (code in ans) and (decoy not in ans)
-            rec = mk_rec("ctx", model, f"ctx{size}", r, size=size, depth=depth, found=bool(good), expected=code)
+            rec = last = mk_rec("ctx", model, f"ctx{size}", r, size=size, depth=depth, found=bool(good), expected=code)
             rec["score"] = 1.0 if good else 0.0
             store.put(key, rec)
             tag = ""
@@ -2916,6 +2950,7 @@ def ctx_phase(api, args, store, model):
             f"{green('FOUND') if rec['found'] else red('MISSED')} · reading {fnum(rec['prompt_tps'], 0)} tok/s · "
             f"TTFT {fnum(rec['ttft'], 1)}s · memory {fmb(rec['peak_size'])} {tag}"
             + (red("  ⚠ prompt truncated by num_ctx!") if trunc else ""))
+    return True
 
 
 # =====================================================================================
@@ -2950,7 +2985,10 @@ def grade_answer(task, r):
     return score, detail, exhausted
 
 
-def quality_phase(api, args, store, models, tasks):
+def quality_phase(api, args, store, models, tasks, until_quiet=False):
+    """Asks the questions. With until_quiet (speed postponed), returns False between two questions once the
+    machine has been quiet for a minute: the speed goes first, the other questions follow."""
+    calm = 0.0  # seconds of questions answered in a row on a quiet machine
     for model in models:
         title(f"QUALITY · {model} · {len(tasks)} tests")
         tracked_unload(f"unload|quality|{model}", api)
@@ -2964,6 +3002,9 @@ def quality_phase(api, args, store, models, tasks):
                     rec = store.get(key)
                     tag = "(resumed)"
                 else:
+                    if until_quiet and calm >= QUIET_AGAIN_S and not quiet_reason():
+                        ok("Machine quiet again: the postponed measurements go first, the other questions follow.")
+                        return False
                     budget = answer_budget(args, model, t.get("think"))
                     r = tracked_call(key, api, model, t["prompt"], base_opts(args, budget), args,
                                       tools=t.get("tools"), think_override=t.get("think"))
@@ -2972,11 +3013,57 @@ def quality_phase(api, args, store, models, tasks):
                                  truncated=(r.get("done_reason") == "length"),
                                  budget_exhausted=exhausted, num_predict=budget)
                     store.put(key, rec)
+                    calm = 0.0 if disturbed(rec) else calm + (rec["wall"] or 0.0)
                     tag = ""
                 sc = rec["score"]
                 badge = dim("  ?  ") if sc is None else (green(f"{sc:.2f} ✔") if sc >= 0.999 else (yellow(f"{sc:.2f} ~") if sc > 0 else red(f"{sc:.2f} ✘")))
                 say(f"  {prog.tick()} {t['id']:<9} {badge} · {rec['wall']:.1f}s · {rec['eval_count']} tok"
                     f"{red(' · TRUNCATED') if rec.get('truncated') else ''} · {dim(rec['detail'])} {tag}")
+    return True
+
+
+def step_label(step_):
+    phase, pass_number = step_
+    return {"speed": f"speed, pass {pass_number}", "ctx": "long context", "quality": "quality"}[phase]
+
+
+def run_steps(api, args, store, model, tasks, phases, other_models=None):
+    """Runs the steps not measured yet, in the order of model_steps as long as the machine is quiet.
+
+    The speed and the long context never run on a busy machine. After --quiet-wait minutes, the questions
+    go first and hand over as soon as the machine is quiet again. Returns "" when everything is measured,
+    or the reason why the speed is postponed: nothing else is left for this model, and other_models() says
+    that other models still have questions to answer.
+    """
+    steps, questions = [], ("quality", None)
+    for step_ in model_steps(args, phases):
+        if step_done(step_, model, tasks, args, store):
+            ok(f"Already measured: {step_label(step_)}.")
+        else:
+            steps.append(step_)
+    minutes = getattr(args, "quiet_wait", QUIET_WAIT_MINUTES)
+    while steps:
+        step_ = steps[0]
+        phase, pass_number = step_
+        if step_ == questions:
+            quality_phase(api, args, store, [model], tasks)
+            steps.pop(0)
+            continue
+        what = f"Speed pass {pass_number}" if phase == "speed" else "The long context"
+        reason = wait_for_quiet_machine(what, minutes, (lambda: True) if questions in steps else other_models)
+        if not reason:
+            finished = (speed_pass(api, args, store, model, pass_number) if phase == "speed"
+                        else ctx_phase(api, args, store, model))
+            if finished:
+                steps.pop(0)
+        elif questions in steps:
+            warn(f"Machine still busy after {minutes:g} min: {reason}. The questions go first; "
+                 f"{what[0].lower() + what[1:]} will follow once the machine is quiet.")
+            if quality_phase(api, args, store, [model], tasks, until_quiet=True):
+                steps.remove(questions)
+        else:
+            return reason
+    return ""
 
 
 def get_scores(store, model, only_ids=None):
@@ -3088,18 +3175,17 @@ def speed_disturbance(store, model):
     """
     measures = [r for r in store.where(model=model) if r.get("phase") in ("speed", "ctx") and not r.get("error")]
     records = [r for r in measures if r.get("foreign_cpu") is not None]
-    disturbed = [r for r in records if (r.get("foreign_top_cpu") or 0) >= QUIET_PROGRAM_LIMIT
-                 or (r.get("foreign_cpu") or 0) >= QUIET_TOTAL_LIMIT]
+    busy = [r for r in records if disturbed({**r, "download": None})]
     downloads = [r for r in measures if r.get("download")]
-    if len(downloads) >= 2 and len(downloads) >= len(disturbed):
+    if len(downloads) >= 2 and len(downloads) >= len(busy):
         model_pulled = downloads[-1]["download"]
         return {"program": f"Ollama download of {model_pulled}", "download": model_pulled, "cores": None,
                 "measures": len(downloads), "total": len(measures)}
-    if len(disturbed) < 2:
+    if len(busy) < 2:
         return None
-    worst = max(disturbed, key=lambda r: r.get("foreign_top_cpu") or 0)
+    worst = max(busy, key=lambda r: r.get("foreign_top_cpu") or 0)
     return {"program": worst.get("foreign_top") or "?", "cores": round(worst.get("foreign_top_cpu") or 0, 1),
-            "measures": len(disturbed), "total": len(records)}
+            "measures": len(busy), "total": len(records)}
 
 
 def disturbance_text(disturbance):
@@ -3125,6 +3211,7 @@ def quality_extra(store, m):
         "exhausted": sum(1 for r in qs if r.get("budget_exhausted")),
         "ungraded": sum(1 for r in qs if r.get("score") is None),
         "answer_s": med([r["wall"] for r in qs if not r.get("error") and r.get("wall")]),
+        "disturbed": sum(1 for r in qs if disturbed(r)),
         "err": sum(1 for r in qs if r.get("error") and "does not support tools" not in r["error"].lower()),
         "tool_unsupported": sum(1 for r in qs if r.get("error") and "does not support tools" in r["error"].lower()),
         "think": sum(1 for r in qs if (r.get("think_chars") or 0) > 0),
@@ -3364,6 +3451,9 @@ def analyse(store, args, models, outdir, sysinfo_lines, generated_at=None, app_v
         if disturbance:
             flags[m].append("speed measured on a busy machine: " + disturbance_text(disturbance)
                             + "; run the test again to check the speed score")
+        if 2 * QX[m]["disturbed"] > QX[m]["n"]:
+            flags[m].append(f"{QX[m]['disturbed']} of {QX[m]['n']} questions answered on a busy machine: the time of a "
+                            "complete answer, a quarter of the speed score, may be too long (the marks do not depend on it)")
         gap = speed_gap(SP[m])
         if gap is not None and gap > SPEED_GAP_LIMIT:
             flags[m].append(f"{100 * gap:.0f}% gap between the two speed passes: another active program or "
@@ -3942,8 +4032,8 @@ def main():
     ap.add_argument("--speed-passes", type=int, default=2, choices=[1, 2],
                     help="2 = one pass at the start and one at the end of the test, to detect a distorted measurement")
     ap.add_argument("--quiet-wait", type=float, default=QUIET_WAIT_MINUTES, metavar="MIN",
-                    help="before the speed and the long context, wait at most MIN minutes for the other "
-                         f"programs to leave the machine quiet (0 = do not wait; default {QUIET_WAIT_MINUTES})")
+                    help="speed and long context are only measured on a quiet machine: after MIN minutes on a busy "
+                         "one, the other tests go first (0 = measure at once, even on a busy machine)")
     ap.add_argument("--max-tokens", type=int, default=2048, help="num_predict for the quality tests")
     ap.add_argument("--thinking-budget", type=int, default=4096,
                     help="thinking tokens added to --max-tokens for thinking models (quality tests)")
@@ -4014,12 +4104,20 @@ def main():
         runs = [(args.models[0], source)]
     else:
         runs = [(model, None) for model in args.models]
-    worst = 0
-    for model, folder in runs:
+    worst, postponed, machine_busy = 0, [], False
+
+    def other_models():
+        """Other models still have questions to answer: those of this command, or those of the interface."""
+        return bool(runs) or questions_waiting(os.environ.get(QUEUE_FILE_ENV))
+
+    while runs or postponed:
+        # Postponed models come first, except just after a postponement: the machine is still busy.
+        resumed = bool(postponed) and not (machine_busy and runs)
+        model, folder = (postponed if resumed else runs).pop(0)
         folder = folder or new_run_folder(Path(args.out).expanduser().resolve(), model)
         with folder_lock(folder) as free:
             if free:
-                code = run_model(model, folder, args, phases)
+                code = run_model(model, folder, args, phases, other_models)
             else:
                 error = f"another benchmark is already writing to {folder}: wait for it to finish or stop it"
                 fail(error)
@@ -4027,12 +4125,21 @@ def main():
                 code = 1
         if code in (EXIT_INTERRUPTED, EXIT_OLLAMA_DOWN):
             return code
+        machine_busy = code == EXIT_POSTPONED
+        if machine_busy:
+            if not runs:
+                return code  # the interface tests its other models, then comes back to this one
+            postponed.insert(0 if resumed else len(postponed), (model, folder))
+            continue
         worst = max(worst, code)
     return worst
 
 
-def run_model(model, outdir, args, phases):
-    """Tests one model completely in outdir, resumed if it already holds measurements. Returns the exit code."""
+def run_model(model, outdir, args, phases, other_models=None):
+    """Tests one model completely in outdir, resumed if it already holds measurements. Returns the exit code.
+
+    EXIT_POSTPONED: only the speed is left, the machine is busy and other_models() have questions to answer.
+    """
     args = argparse.Namespace(**{**vars(args), "models": [model], "thinking_models": []})
     outdir = str(outdir)
     os.makedirs(outdir, exist_ok=True)
@@ -4045,7 +4152,7 @@ def run_model(model, outdir, args, phases):
         fail(str(exc))
         _emit_progress({"state": "failed", "error": str(exc)})
         return 1
-    for key in ("error", "speed_gap", "speed_disturbance", "ungraded"):
+    for key in ("error", "postponed", "speed_gap", "speed_disturbance", "ungraded"):
         run_state.pop(key, None)
     run_state.update({
         "schema": 2, "models": [model], "status": "running",
@@ -4080,6 +4187,7 @@ def run_model(model, outdir, args, phases):
 
     t_start = time.monotonic()
     interrupted = False
+    postponed = ""
     failure = None
     analysis_ok = False
     sysl = []
@@ -4137,17 +4245,7 @@ def run_model(model, outdir, args, phases):
         if sys.stdin.isatty() and not args.yes:
             input("  Press Enter to start (Ctrl-C to cancel)… ")
 
-        for step_ in model_steps(args, phases):
-            phase, pass_number = step_
-            if step_done(step_, model, tasks, args, store):
-                label = {"speed": f"speed, pass {pass_number}", "ctx": "long context", "quality": "quality"}[phase]
-                ok(f"Already measured: {label}.")
-            elif phase == "speed":
-                speed_pass(api, args, store, model, pass_number)
-            elif phase == "ctx":
-                ctx_phase(api, args, store, model)
-            else:
-                quality_phase(api, args, store, [model], tasks)
+        postponed = run_steps(api, args, store, model, tasks, phases, other_models)
     except KeyboardInterrupt:
         interrupted = True
         warn("Interrupted by the user. The raw data already collected is kept; no final analysis will run. To resume: --resume " + outdir)
@@ -4176,6 +4274,9 @@ def run_model(model, outdir, args, phases):
         say("  Benchmark cleanly interrupted. No final analysis was run.")
         say(f"  Raw data kept in {outdir}/raw.jsonl")
         say(f"  To resume: run again with --resume {outdir}")
+    elif postponed:
+        warn(f"Speed of {model} postponed: {postponed}. The other models go first; this test will finish "
+             "once the machine is quiet.")
     elif failure is None:
         analysis_started = time.monotonic()
         PROGRESS.start("analysis|final")
@@ -4196,9 +4297,11 @@ def run_model(model, outdir, args, phases):
         say(f"  The raw data kept is in {outdir}/raw.jsonl.")
 
     ollama_down = isinstance(failure, OllamaUnavailable)
-    final_status = "interrupted" if interrupted or ollama_down else ("completed" if analysis_ok else "failed")
+    final_status = "interrupted" if interrupted or ollama_down or postponed else ("completed" if analysis_ok else "failed")
     if failure is not None:
         run_state["error"] = str(failure) or repr(failure)
+    if postponed:
+        run_state["postponed"] = postponed
     if analysis_ok:
         gap = speed_gap(speed_summary(store, model))
         run_state["speed_gap"] = None if gap is None else round(gap, 4)
@@ -4216,6 +4319,8 @@ def run_model(model, outdir, args, phases):
         return EXIT_INTERRUPTED
     if ollama_down:
         return EXIT_OLLAMA_DOWN
+    if postponed:
+        return EXIT_POSTPONED
     return 1 if failure is not None else 0
 
 
