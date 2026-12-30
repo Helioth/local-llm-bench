@@ -179,6 +179,18 @@ class EngineRunTests(unittest.TestCase):
         self.assertEqual(states["bad:9b"]["error"], "Ollama cannot load bad:9b: model requires more "
                                                     "system memory than is available (HTTP 500)")
 
+    def test_a_model_that_does_not_write_text_is_refused_before_any_question(self):
+        # Real case of 30 December 2026: kev and d1-omni, “does not support chat (HTTP 400)”.
+        with FakeOllama({"kev:0.8b": {"capabilities": ["decision"]}, "a:1b": {}}) as server:
+            self.run_engine(server, "--models", "kev:0.8b,a:1b", "--out", self.root, "--quick", expected=1)
+            self.assertNotIn("kev:0.8b", {model for model, _question in server.chats})
+        states = {llb_queue.read_state(folder)["models"][0]: llb_queue.read_state(folder)
+                  for folder in self.root.iterdir()}
+        self.assertEqual({model: state["status"] for model, state in states.items()},
+                         {"kev:0.8b": "failed", "a:1b": "completed"})
+        self.assertEqual(states["kev:0.8b"]["error"], "kev:0.8b cannot be tested: it does not write text "
+                                                      "(capabilities given by Ollama: decision)")
+
     def test_resume_of_an_old_campaign_splits_it_by_model(self):
         runs, model_run = self.root / "runs", self.root / "test-a"
         campaign = runs / "20261220_182105"

@@ -8,8 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class FakeOllama:
-    """models: {name: options}. Options: thinking (declared capability), broken (refuses to load),
-    size (bytes), digest. delay: duration of each answer, in seconds. stop_after: cuts the service after
+    """models: {name: options}. Options: thinking (declared capability), capabilities (the whole list; without
+    “completion”, conversations are refused as by Ollama), broken (refuses to load), size (bytes), digest. delay: duration of each answer, in seconds. stop_after: cuts the service after
     this number of answers, like Ollama being stopped in the middle of a test."""
 
     def __init__(self, models, delay=0.0, stop_after=None, port=0):
@@ -27,6 +27,10 @@ class FakeOllama:
     def close(self):
         self.server.shutdown()
         self.server.server_close()
+
+    def capabilities(self, model):
+        options = self.models[model]
+        return options.get("capabilities") or ["completion"] + (["thinking"] if options.get("thinking") else [])
 
     def __enter__(self):
         return self
@@ -53,7 +57,8 @@ class FakeOllama:
                 elif self.path == "/api/tags":
                     self.reply({"models": [
                         {"name": name, "model": name, "digest": options.get("digest", "sha256:" + name.replace(":", "-")),
-                         "size": options.get("size", 1_000_000_000), "modified_at": "2026-12-01T00:00:00Z"}
+                         "size": options.get("size", 1_000_000_000), "modified_at": "2026-12-01T00:00:00Z",
+                         "capabilities": fake.capabilities(name)}
                         for name, options in fake.models.items()]})
                 elif self.path == "/api/ps":
                     self.reply({"models": [{"name": name, "size": 10 ** 9, "size_vram": 0} for name in fake.loaded]})
@@ -68,12 +73,13 @@ class FakeOllama:
                 elif model not in fake.models:
                     self.reply({"error": f"model '{model}' not found"}, 404)
                 elif self.path == "/api/show":
-                    thinking = fake.models[model].get("thinking")
-                    self.reply({"details": {}, "capabilities": ["completion"] + (["thinking"] if thinking else [])})
+                    self.reply({"details": {}, "capabilities": fake.capabilities(model)})
                 elif self.path == "/api/generate":  # keep_alive 0: unload
                     with fake.lock:
                         fake.loaded = [name for name in fake.loaded if name != model]
                     self.reply({"done": True})
+                elif "completion" not in fake.capabilities(model):
+                    self.reply({"error": f'"{model}" does not support chat'}, 400)
                 elif fake.models[model].get("broken"):
                     self.reply({"error": "model requires more system memory than is available"}, 500)
                 else:

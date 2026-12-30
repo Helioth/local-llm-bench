@@ -3,7 +3,8 @@
 
 The Ollama registry is the source of the tags that `ollama pull` can really install. The families of
 the official library are read first, then their /tags pages, to get the variants, sizes and context
-lengths. Pure embedding models and cloud or audio-only models are left out of the generative benchmark.
+lengths. Models that do not write text (embeddings, decisions, audio only) and cloud models are left out
+of the generative benchmark.
 """
 from __future__ import annotations
 
@@ -43,6 +44,13 @@ SKIP_TAG_HINTS = (
 # the tag does not always say so: on ollama.com, d1-omni:2b and d3.1-nano:2b have the same digest as
 # d1-omni:2b-mlx-bf16 and d3.1-nano:2b-nvfp4, marked "MLX" in the list of tags.
 MLX_TAG_HINTS = ("mlx", "nvfp4", "mxfp8", "mxint")
+# “int4” and “int8” are quantizations of the MLX weights only (GGUF weights say q4_K_M, q8_0…), and
+# ollama.com does not mark them: qwen3.5:27b-int4 was offered until 2.2.1.
+MLX_QUANTIZATION = re.compile(r"(?:^|-)int[48](?=$|-)")
+# Labels of ollama.com for the models that do not write text (2.2.1). A “decision” model (kev, d1, tev1…)
+# only returns choices, probabilities and scores: Ollama never gives it the “completion” capability and
+# refuses every conversation ("does not support chat"), so none of the questions can be asked.
+NO_CHAT_LABELS = frozenset({"decision"})
 FAMILY_LABELS = {
     "qwen": "Qwen", "gemma": "Gemma", "granite": "Granite",
     "llama": "Llama", "ministral": "Ministral", "mistral": "Mistral",
@@ -64,7 +72,7 @@ PUBLISHERS = {
 
 
 class _AnchorParser(HTMLParser):
-    """Collects the visible text of each HTML anchor."""
+    """Collects the visible text of each HTML anchor: whole, and piece by piece (one per HTML element)."""
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -84,7 +92,8 @@ class _AnchorParser(HTMLParser):
 
     def handle_endtag(self, tag):
         if tag.lower() == "a" and self.current_href:
-            self.links.append((self.current_href, " ".join(" ".join(self.current_text).split())))
+            pieces = [" ".join(piece.split()) for piece in self.current_text]
+            self.links.append((self.current_href, " ".join(piece for piece in pieces if piece), pieces))
             self.current_href = None
             self.current_text = []
 
@@ -117,7 +126,7 @@ def parse_library_index(html: str) -> list[dict]:
     parser = _AnchorParser()
     parser.feed(html)
     found = {}
-    for href, text in parser.links:
+    for href, text, pieces in parser.links:
         path = unquote(urlsplit(href).path).strip("/")
         parts = path.split("/")
         if len(parts) != 2 or parts[0] != "library" or ":" in parts[1]:
@@ -129,6 +138,8 @@ def parse_library_index(html: str) -> list[dict]:
             "slug": slug,
             "card_text": text,
             "url": OLLAMA_BASE + "/library/" + slug,
+            # A label stands alone in its element: the same word inside a description does not count.
+            "can_chat": not NO_CHAT_LABELS.intersection(piece.casefold() for piece in pieces),
         })
     return list(found.values())
 
@@ -138,7 +149,7 @@ def parse_tag_page(html: str, slug: str) -> list[dict]:
     parser = _AnchorParser()
     parser.feed(html)
     result = []
-    for href, text in parser.links:
+    for href, text, _pieces in parser.links:
         path = unquote(urlsplit(href).path).strip("/")
         parts = path.split("/")
         if len(parts) != 2 or parts[0] != "library" or ":" not in parts[1]:
@@ -238,7 +249,7 @@ def model_facts(model: dict) -> str:
 def is_mlx_tag(tag: dict) -> bool:
     """True if the tag holds MLX weights, from its name or its "MLX" mark on ollama.com."""
     name = str(tag.get("tag", "")).casefold()
-    return (any(hint in name for hint in MLX_TAG_HINTS)
+    return (any(hint in name for hint in MLX_TAG_HINTS) or MLX_QUANTIZATION.search(name) is not None
             or re.search(r"\bMLX\b", str(tag.get("tag_text", ""))) is not None)
 
 
@@ -260,7 +271,7 @@ def select_installable_tags(slug: str, tags: list[dict], card_text: str = "") ->
     for tag in tags:
         name = str(tag.get("tag", ""))
         lower = name.casefold()
-        if any(hint in lower for hint in SKIP_TAG_HINTS):
+        if any(hint in lower for hint in SKIP_TAG_HINTS) or is_mlx_tag(tag):
             continue
         if tag.get("digest") and tag["digest"] in mlx_digests:
             continue    # alias of an MLX variant, useless outside a Mac with an Apple chip
@@ -317,10 +328,11 @@ def discover_catalog(existing_models: list[dict] | None = None) -> tuple[list[di
     if len(families) < 30:
         raise RuntimeError(f"The Ollama page returned only {len(families)} families; catalogue unchanged.")
 
-    # Leaves out at once the families that are not generative (embeddings, reranking, audio only).
+    # Leaves out at once the families that are not generative (embeddings, decisions, reranking, audio only).
     candidates = [
         family for family in families
-        if not any(hint in family["slug"].casefold() for hint in SKIP_FAMILY_HINTS)
+        if family["can_chat"]
+        and not any(hint in family["slug"].casefold() for hint in SKIP_FAMILY_HINTS)
         and "embed" not in family["card_text"].casefold()
     ]
     discovered = []
@@ -361,6 +373,8 @@ def discover_catalog(existing_models: list[dict] | None = None) -> tuple[list[di
         "tag_pages_failed": errors,
         # Removed from the catalogue when merging, even if an earlier scan had added them.
         "mlx_only": sorted(mlx_only),
+        # Families that do not write text: their entries, added by an earlier scan, are no longer offered.
+        "no_chat": sorted(family["slug"] for family in families if not family["can_chat"]),
     }
 
 
@@ -407,6 +421,7 @@ def merge_catalog(payload: dict, discovered: list[dict], stats: dict | None = No
         "total_catalog_models": len(merged),
         "size_limit": "none",
         "mlx_only": sorted(mlx_only),
+        "no_chat": sorted((stats or {}).get("no_chat") or []),
         "removed_mlx": removed_mlx,
     }
     return result, {"added": added, "updated": updated, "total": len(merged)}
@@ -419,8 +434,9 @@ def refresh_due(payload: dict, interval_hours: int = 24) -> bool:
     # every available model.
     if "max_estimated_ram_gb" in discovery or "max_tag_disk_gb" in discovery:
         return True
-    # A scan older than 1.24.0 may have added aliases of MLX variants: it is done again.
-    if discovery and "mlx_only" not in discovery:
+    # A scan older than 1.24.0 may have added aliases of MLX variants, and one older than 2.2.1 models
+    # that do not write text: it is done again.
+    if discovery and not {"mlx_only", "no_chat"} <= set(discovery):
         return True
     # A partial scan is retried sooner rather than treating missing pages as current.
     try:
@@ -455,18 +471,26 @@ def clean_release(release, digest: str = "") -> str:
     return text
 
 
-def sanitize_catalog(payload: dict, mlx_only=None) -> dict:
+def sanitize_catalog(payload: dict, mlx_only=None, no_chat=None) -> dict:
     """Corrects, when reading a catalogue, the values known to be wrong.
 
     mlx_only: names to leave out in addition to those recorded by the discovery of the catalogue.
+    no_chat: families that do not write text, for a catalogue whose discovery does not know them yet. Their
+    models are kept with the mark “no_chat”: one that is installed must stay visible, to be removed.
     """
     result = dict(payload)
-    mlx_only = set(mlx_only or []) | set((payload.get("discovery") or {}).get("mlx_only") or [])
+    discovery = payload.get("discovery") or {}
+    mlx_only = set(mlx_only or []) | set(discovery.get("mlx_only") or [])
+    no_chat = set(discovery.get("no_chat", no_chat) or [])
     models = []
     for item in payload.get("models", []) or []:
-        if str(item.get("name")) in mlx_only:
+        family, _, tag = str(item.get("name")).partition(":")
+        if item.get("name") in mlx_only or is_mlx_tag({"tag": tag}):
             continue    # MLX weights: do not run outside a Mac with an Apple chip
         item = dict(item)
+        item.pop("no_chat", None)
+        if family in no_chat:
+            item["no_chat"] = True
         if "release" in item:
             item["release"] = clean_release(item.get("release"), item.get("digest", ""))
         if not item.get("publisher"):
@@ -502,9 +526,19 @@ def combine_catalogs(bundled: dict, discovered_payload: dict | None) -> dict:
     dates = [str(value) for value in (bundled.get("updated"), discovered_payload.get("updated")) if value]
     if dates:
         result["updated"] = max(dates)
-    # The MLX aliases known by the bundled catalogue are also left out of an older local catalogue,
-    # without touching its discovery: refresh_due must still see a scan to do again there.
-    return sanitize_catalog(result, (bundled.get("discovery") or {}).get("mlx_only"))
+    # The MLX aliases and the families without text known by the bundled catalogue also apply to an older
+    # local catalogue, without touching its discovery: refresh_due must still see a scan to do again there.
+    known = bundled.get("discovery") or {}
+    return sanitize_catalog(result, known.get("mlx_only"), known.get("no_chat"))
+
+
+def offered_models(models: list[dict], installed) -> list[dict]:
+    """The models to list: not those that Ollama refuses to talk with, unless one is installed (to remove it).
+
+    Only a technical incompatibility hides a model. One that is too big for the memory of the machine is
+    listed: the interface gives its advice, and asks for a confirmation before the download.
+    """
+    return [item for item in models if not item.get("no_chat") or item.get("name") in installed]
 
 
 def write_catalog(path: Path, payload: dict) -> None:

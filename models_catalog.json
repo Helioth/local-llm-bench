@@ -3643,32 +3643,32 @@
       "digest": "9cf69da2b16d"
     },
     {
-      "name": "qwen3.5:27b-int4",
+      "name": "qwen3.5:27b",
       "family": "Qwen",
       "parameters": "27B",
-      "disk_gb": 16.0,
-      "ram_gb": 18.9,
-      "publisher": "Alibaba Cloud · Qwen",
-      "release": "8 months ago",
-      "description": "",
-      "context": "256K",
-      "url": "https://ollama.com/library/qwen3.5",
-      "source": "ollama-library",
-      "digest": "06964f7d5387"
-    },
-    {
-      "name": "qwen3.5:35b-a3b-int4",
-      "family": "Qwen",
-      "parameters": "35B",
       "disk_gb": 20.0,
       "ram_gb": 23.5,
       "publisher": "Alibaba Cloud · Qwen",
-      "release": "8 months ago",
+      "release": "2 months ago",
       "description": "",
       "context": "256K",
       "url": "https://ollama.com/library/qwen3.5",
       "source": "ollama-library",
-      "digest": "39a73d8a124d"
+      "digest": "1476e7035481"
+    },
+    {
+      "name": "qwen3.5:35b",
+      "family": "Qwen",
+      "parameters": "35B",
+      "disk_gb": 22.0,
+      "ram_gb": 25.8,
+      "publisher": "Alibaba Cloud · Qwen",
+      "release": "2 months ago",
+      "description": "",
+      "context": "256K",
+      "url": "https://ollama.com/library/qwen3.5",
+      "source": "ollama-library",
+      "digest": "154688af885e"
     },
     {
       "name": "qwen3.6:27b",
@@ -6261,6 +6261,25 @@
       "pplx-decider-flash:latest",
       "strands-decider:2b",
       "strands-decider:latest"
+    ],
+    "no_chat": [
+      "autotrust-jev",
+      "clef",
+      "clef-2",
+      "clef-flash",
+      "d1",
+      "d1-omni",
+      "d3",
+      "d3.1-nano",
+      "kev",
+      "laya",
+      "nemotron-3.5-decision",
+      "nimble",
+      "nimble-v3",
+      "pplx-decider",
+      "pplx-decider-flash",
+      "strands-decider",
+      "tev1"
     ]
   }
 }

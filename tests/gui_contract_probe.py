@@ -950,6 +950,34 @@ def main():
            for row in store if row[2] == "lfm3:1.7b"):
         raise AssertionError("Deleting a test from the history leaves its score in Run or LLM")
 
+    # Models that do not write text (2.2.1): not offered in LLM, never testable in Run, but an installed one can be
+    # removed. The size of a model never hides it.
+    def offered():
+        window._populate_catalog()
+        return {str(row[2]): row for row in window.catalog_store}
+
+    decision, listed = "kev:4b-q4_K_M", offered()
+    if decision in listed or decision not in {item["name"] for item in window.catalog}:
+        raise AssertionError("LLM offers a model that Ollama refuses to talk with")
+    if {item["name"] for item in window.catalog if not item.get("no_chat")} != set(listed):
+        raise AssertionError("LLM hides models that can be tested")
+    installed_before = dict(window.installed)
+    window._populate_run_models()
+    if window.untestable_label.get_visible():
+        raise AssertionError("Run speaks of models that cannot be tested although there are none")
+    window.installed[decision] = {"capabilities": ["decision"]}
+    listed = offered()
+    window._populate_run_models()
+    run_names = {str(row[2]) for row in window.run_store}
+    if decision not in listed or listed[decision][7] != "Yes":
+        raise AssertionError("An installed model that cannot be tested can no longer be removed in LLM")
+    if run_names != set(installed_before) or not window.untestable_label.get_visible() \
+            or decision not in window.untestable_label.get_text():
+        raise AssertionError(f"Run lists a model that cannot be tested, or does not say why it is missing: {run_names}")
+    window.installed = installed_before
+    window._populate_run_models()
+    window._populate_catalog()
+
     # RAM and Release sliders of the LLM tab (after the measurement above, which they would distort).
     def ram_of(row):
         return float(row[5].split()[0].replace(",", "."))

@@ -1,16 +1,18 @@
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
+import llb_catalog
 from llb_catalog import (
     combine_catalogs,
     merge_catalog,
     mlx_aliases,
+    offered_models,
     parse_library_index,
     parse_tag_page,
     refresh_due,
     select_installable_tags,
 )
-
 
 class CatalogDiscoveryTests(unittest.TestCase):
     INDEX = """
@@ -101,11 +103,16 @@ class CatalogDiscoveryTests(unittest.TestCase):
     def test_catalog_scanned_with_the_former_size_limit_is_rescanned(self):
         recent = datetime.now(timezone.utc).isoformat()
         self.assertTrue(refresh_due({"discovery": {"checked_at": recent, "max_estimated_ram_gb": 24.0}}))
-        self.assertFalse(refresh_due({"discovery": {"checked_at": recent, "size_limit": "none", "mlx_only": []}}))
+        self.assertFalse(refresh_due({"discovery": {"checked_at": recent, "size_limit": "none", "mlx_only": [],
+                                                      "no_chat": []}}))
 
     def test_catalog_scanned_before_the_mlx_filter_is_rescanned(self):
         recent = datetime.now(timezone.utc).isoformat()
-        self.assertTrue(refresh_due({"discovery": {"checked_at": recent, "size_limit": "none"}}))
+        self.assertTrue(refresh_due({"discovery": {"checked_at": recent, "size_limit": "none", "no_chat": []}}))
+
+    def test_catalog_scanned_before_the_decision_filter_is_rescanned(self):
+        recent = datetime.now(timezone.utc).isoformat()
+        self.assertTrue(refresh_due({"discovery": {"checked_at": recent, "size_limit": "none", "mlx_only": []}}))
 
     # Real tag page of d1-omni, shortened: “2b” has the digest of “2b-mlx-bf16”.
     MLX_TAGS = """
@@ -132,6 +139,19 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual([item["name"] for item in select_installable_tags("molmoweb2", multi, "")],
                          ["molmoweb2:4b"])
 
+    def test_mlx_quantizations_without_a_mark_are_not_proposed(self):
+        # Real tags of qwen3.5, shortened: “int4” is MLX, but only nvfp4 is marked. 27b joins a GGUF and an MLX.
+        tags = parse_tag_page("""
+        <a href="/library/qwen3.5:27b">qwen3.5:27b 1476e7035481 • 17GB - 20GB • 256K context window • Text, Image input • 2 months ago</a>
+        <a href="/library/qwen3.5:27b-int4">qwen3.5:27b-int4 06964f7d5387 • 16GB • 256K context window • Text, Image input • 9 months ago</a>
+        <a href="/library/qwen3.5:27b-nvfp4">qwen3.5:27b-nvfp4 MLX 41eb9db48b39 • 20GB • 256K context window • Text, Image input • 9 months ago</a>
+        """, "qwen3.5")
+        self.assertEqual([item["name"] for item in select_installable_tags("qwen3.5", tags, "")], ["qwen3.5:27b"])
+        # Those already listed by an earlier scan disappear at once; a name that only contains the letters stays.
+        listed = combine_catalogs({"models": []}, {"models": [
+            {"name": "qwen3.5:27b-int4"}, {"name": "x:4b-int8"}, {"name": "point4:4b"}, {"name": "int4:latest"}]})
+        self.assertEqual([item["name"] for item in listed["models"]], ["point4:4b", "int4:latest"])
+
     def test_mlx_aliases_already_listed_are_removed(self):
         previous = {"models": [{"name": "d1-omni:2b", "description": "added by an earlier scan"},
                                {"name": "gemma3:4b", "description": "kept"}]}
@@ -148,6 +168,53 @@ class CatalogDiscoveryTests(unittest.TestCase):
         combined = combine_catalogs(bundled, user)
         self.assertEqual([item["name"] for item in combined["models"]], ["gemma3:4b"])
         self.assertTrue(refresh_due(combined))
+
+    # Real cards of ollama.com, shortened. The word “decision” only counts as a label, alone in its element.
+    LABELLED_INDEX = """
+    <a href="/library/kev"><h2><span>kev</span></h2><p>Kev scores answers to structured questions.</p>
+      <span class="badge">decision</span><p><span>97.3K</span><span>&nbsp;Pulls</span></p></a>
+    <a href="/library/tev1"><h2><span>tev1</span></h2><p>A 4B decision model from Together AI.</p>
+      <span class="badge">tools</span> <span class="badge"> decision </span> <span class="badge">4b</span></a>
+    <a href="/library/judge"><h2><span>judge</span></h2><p>Explains every decision.</p>
+      <span class="badge">tools</span> <span class="badge">4b</span></a>
+    """
+
+    def test_decision_families_are_neither_scanned_nor_added(self):
+        families = {item["slug"]: item["can_chat"] for item in parse_library_index(self.LABELLED_INDEX)}
+        self.assertEqual(families, {"kev": False, "tev1": False, "judge": True})
+        filler = "".join(f'<a href="/library/other{i}">other{i} model</a>' for i in range(30))
+        read = []
+
+        def fetch(url):
+            read.append(url)
+            slug = url.split("/")[-2]
+            return (self.LABELLED_INDEX + filler if url == llb_catalog.INDEX_URL else
+                    f'<a href="/library/{slug}:4b">{slug}:4b abcdef123456 · 3GB · 64K context window · Text input</a>')
+
+        with mock.patch.object(llb_catalog, "_fetch_html", fetch):
+            found, stats = llb_catalog.discover_catalog([])
+        self.assertEqual(stats["no_chat"], ["kev", "tev1"])
+        self.assertEqual([item["name"] for item in found if not item["name"].startswith("other")], ["judge:4b"])
+        self.assertFalse([url for url in read if "/kev/" in url or "/tev1/" in url])
+
+    def test_models_that_ollama_refuses_to_talk_with_are_not_offered(self):
+        # The size of a model never hides it: only a technical incompatibility does.
+        chat, huge = {"name": "gemma3:4b", "ram_gb": 4.3}, {"name": "llama4:128x17b", "ram_gb": 282.3}
+        decides = {"name": "kev:4b-q4_K_M", "ram_gb": 3.6}
+        known = {"mlx_only": [], "no_chat": ["kev"]}
+        scanned = combine_catalogs({"models": []}, {"models": [chat, decides, huge], "discovery": known})
+        # The bundled catalogue knows the families for a local catalogue scanned by an older version…
+        older = combine_catalogs({"models": [], "discovery": known}, {
+            "models": [chat, decides, huge], "discovery": {"mlx_only": []}})
+        for catalogue in (scanned, older):
+            self.assertEqual([item["name"] for item in offered_models(catalogue["models"], {})],
+                             ["gemma3:4b", "llama4:128x17b"])
+        # … but the last scan of this computer decides.
+        updated = combine_catalogs({"models": [], "discovery": known}, {
+            "models": [decides], "discovery": {"mlx_only": [], "no_chat": []}})
+        self.assertNotIn("no_chat", updated["models"][0])
+        # An installed model stays listed, to be removed.
+        self.assertEqual(len(offered_models(scanned["models"], {"kev:4b-q4_K_M": {}})), 3)
 
     def test_cloud_and_embedding_families_are_not_added(self):
         tags = parse_tag_page(self.TAGS, "qwen3.8")
@@ -228,7 +295,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
             "discovery": {
                 "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "tag_pages_failed": 0,
-                "mlx_only": []
+                "mlx_only": [],
+                "no_chat": []
             }
         }
         fresh_partial = {

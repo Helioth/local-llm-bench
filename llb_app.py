@@ -33,13 +33,13 @@ from llb_queue import (DONE, FAILED, RUNNING, WAITING, BenchQueue, estimate_dura
 from llb_scoring import FINAL_FORMULA, SCORE_FORMULAS, SCORE_KEYS, SCORE_LABELS, SPEED_GAP_LIMIT, ungraded_text
 from llb_update import UpdateOutcome, program_fingerprint, update_from_github
 from llb_versions import ENGINE_VERSION
-from llb_catalog import (UNKNOWN_PUBLISHER, combine_catalogs, discover_catalog, merge_catalog,
+from llb_catalog import (UNKNOWN_PUBLISHER, combine_catalogs, discover_catalog, merge_catalog, offered_models,
                          refresh_due as catalog_refresh_due, write_catalog)
 
 APP_NAME = "Local LLM Benchmark"
 ICON_NAME = "local-llm-bench"
 APP_ICON_SIZES = (16, 22, 24, 32, 48, 64, 96, 128, 256)
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.2.1"
 ROOT = Path(__file__).resolve().parent
 # The program now running, compared with the files on disk to know whether a restart is needed.
 RUNNING_PROGRAM = program_fingerprint(ROOT)
@@ -637,7 +637,8 @@ def installed_models():
             found[name] = {
                 "digest": model.get("digest", ""),
                 "size": model.get("size", 0),
-                "modified": model.get("modified_at", "")
+                "modified": model.get("modified_at", ""),
+                "capabilities": model.get("capabilities") or []  # empty with an Ollama that does not say
             }
     return found
 
@@ -1681,6 +1682,12 @@ class MainWindow(Gtk.Window):
         self._install_tree_selection_highlight(self.run_tree)
         self._attach_table_persistence(self.run_tree, self.run_sort, "run")
         area.pack_start(self._scroller(self.run_tree, 105, expand=True), True, True, 0)
+        # Only shown when there is something to say.
+        self.untestable_label = self._info("")
+        self.untestable_label.set_line_wrap(False)
+        self.untestable_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.untestable_label.set_no_show_all(True)
+        area.pack_start(self.untestable_label, False, False, 0)
         return area
 
     TESTED_SCORE_TIP = (f"Final score of the last finished test of this exact tag, as in the Overview: {FINAL_FORMULA}. "
@@ -2384,8 +2391,9 @@ class MainWindow(Gtk.Window):
         upper.pack_start(self._title("Catalogue of local models"), False, False, 0)
         upper.pack_start(self._info(
             "Read from the official Ollama library: at start, at most once every 24 h (after 1 h if some pages failed), and on "
-            "demand, without blocking a benchmark. Every local variant is listed, whatever its size; cloud-only tags and pure "
-            f"embedding models are left out. {self._memory_limits()} "
+            "demand, without blocking a benchmark. Every local variant is listed, whatever its size, except those that "
+            "cannot work with this application: cloud-only tags, weights for Mac only, and models that do not write text "
+            f"(embeddings, decisions). {self._memory_limits()} "
             "Installed = present in Ollama; Tested = at least one finished test in the history for this exact tag; "
             "Score = final score of the last one. "
             "The tick boxes are only used to install or remove several models at once."
@@ -2400,8 +2408,9 @@ class MainWindow(Gtk.Window):
         refresh = Gtk.Button(label="Discover new models + refresh Ollama")
         refresh.set_tooltip_text(
             "Reads the official Ollama library, adds the new families and local variants, then refreshes "
-            "Installed. Cloud-only tags and pure embedding models are not added; a mixed family keeps its local "
-            "tags. All sizes are listed; the RAM slider filters the display."
+            "Installed. Cloud-only tags, weights for Mac only and models that do not write text (embeddings, "
+            "decisions) are not added; a mixed family keeps its local tags. All sizes are listed; the RAM slider "
+            "filters the display."
         )
         self.refresh_catalog_button = refresh
         # In the background, like the daily discovery: a minute spent reading the site does not block Run.
@@ -2678,7 +2687,7 @@ class MainWindow(Gtk.Window):
             return
         selected_before = {row[2] for row in self.catalog_store if row[0]}
         self.catalog_store.clear()
-        for item in self.catalog:
+        for item in offered_models(self.catalog, self.installed):
             name = item["name"]
             is_installed = name in self.installed
             tested, _engine, score = self._tested_cells(name)
@@ -2819,6 +2828,8 @@ class MainWindow(Gtk.Window):
             item = next((x for x in self.catalog if x["name"] == name), {})
             digest = self.installed.get(name, {}).get("digest", "—")
             verdict = advice(item.get("ram_gb"), self.machine)
+            if not self._writes_text(name):
+                verdict = "Cannot be tested: this model does not write text (choices, scores or vectors only)."
             sections.append(
                 f"{name}\n{'─' * max(16, len(name))}\n"
                 f"Publisher: {item.get('publisher', '—')}\n"
@@ -4668,6 +4679,9 @@ class MainWindow(Gtk.Window):
                 if removed:
                     message += (f"{removed} MLX variant(s) removed: they only run on a Mac with an "
                                 "Apple chip. ")
+                if stats["no_chat"]:
+                    message += (f"{len(stats['no_chat'])} families left out: they only make decisions and do not "
+                                "write text. ")
             except Exception as exc:
                 message = f"The Ollama library cannot be read ({exc}); the previous local catalogue is kept. "
         GLib.idle_add(self._refresh_done, found, message, install_error)
@@ -4723,12 +4737,30 @@ class MainWindow(Gtk.Window):
             self._close_when_idle()  # closing requested during the refresh
         return False
 
+    def _writes_text(self, name):
+        """False for a model that Ollama refuses to talk with (decisions, embeddings): it cannot be tested."""
+        capabilities = self.installed.get(name, {}).get("capabilities")
+        if capabilities:
+            return "completion" in capabilities
+        return not any(item.get("no_chat") for item in self.catalog if item["name"] == name)
+
     def _populate_run_models(self):
         if not hasattr(self, "run_store"):
             return
         previous = {row[2] for row in self.run_store if row[0]}
         self.run_store.clear()
-        for name in sorted(self.installed, key=str.casefold):
+        names = sorted(self.installed, key=str.casefold)
+        untestable = [name for name in names if not self._writes_text(name)]
+        self.untestable_label.set_visible(bool(untestable))
+        self.untestable_label.set_text(
+            f"{len(untestable)} installed model{'s' if len(untestable) > 1 else ''} not listed, because a model that does not "
+            f"write text cannot be tested: {', '.join(untestable)}")
+        self.untestable_label.set_tooltip_text(
+            "These models only return choices, scores or vectors: Ollama refuses the questions of the benchmark. "
+            "The LLM tab can remove them:\n" + "\n".join(untestable))
+        for name in names:
+            if name in untestable:
+                continue
             model = next((m for m in self.catalog if m["name"] == name), None)
             metadata = model or {}
             self.run_store.append([

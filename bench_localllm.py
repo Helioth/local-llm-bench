@@ -3684,6 +3684,16 @@ def battery_discharging():
     return False
 
 
+def require_text(api, model):
+    """Refuses at once a model that Ollama never lets talk (decisions, embeddings) instead of failing at its first load."""
+    capabilities = api.capabilities(model)
+    if capabilities and "completion" not in capabilities:
+        reason = (f"{model} cannot be tested: it does not write text (capabilities given by Ollama: "
+                  f"{', '.join(sorted(capabilities))})")
+        fail(reason)
+        raise RuntimeError(reason)
+
+
 def preflight(api, args):
     step("Connecting to Ollama …")
     try:
@@ -3696,6 +3706,7 @@ def preflight(api, args):
     for m in args.models:
         if m in have or (":" not in m and f"{m}:latest" in have):
             ok(f"Model {m} present.")
+            require_text(api, m)
             continue
         warn(f"Model {m} missing.")
         if args.auto_pull or (sys.stdin.isatty() and input(f"   Download {m} now? [Y/n] ").strip().lower() in ("", "y", "yes")):
@@ -3705,6 +3716,7 @@ def preflight(api, args):
             if subprocess.run(["ollama", "pull", m]).returncode != 0:
                 fail(f"Download of {m} failed.")
                 raise RuntimeError(f"Download of {m} failed.")
+            require_text(api, m)
         else:
             fail(f"Cannot continue without {m}.")
             raise RuntimeError(f"Required model missing: {m}")

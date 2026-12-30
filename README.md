@@ -11,7 +11,7 @@ Local LLM Benchmark (LLB) is a GTK application for Linux that tests the models i
 ## Features
 
 - **Run**: a queue tests the models one after the other. Add, reorder or remove models at any time, even during a test. A failing model does not stop the next ones, a stopped Ollama pauses the queue, and a test that was interrupted goes on where it stopped, without making any measurement twice.
-- **LLM**: the catalogue of the Ollama library, with estimated memory needs, publisher and release date. Filter it by memory and age, install or remove models, and get a warning when a model is larger than your memory or your free disk space. A stalled download is resumed automatically.
+- **LLM**: the catalogue of the Ollama library, with estimated memory needs, publisher and release date. Models that cannot work with the application are left out: weights for Mac only, and models that do not write text (embeddings, decisions). Filter it by memory and age, install or remove models, and get a warning when a model is larger than your memory or your free disk space. A stalled download is resumed automatically.
 - **History**: one row per model with its six scores, a scatter chart or a radar chart, and every answer of every model, word for word.
 - **Information**: what each phase measures, and how each test is marked.
 - **Version**: update from GitHub, and a self-check of the application.

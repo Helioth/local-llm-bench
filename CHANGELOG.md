@@ -2,6 +2,15 @@
 
 Versions of the application. The version of the test engine is separate: results can only be compared with the same engine.
 
+## 2.2.1 — 30 December 2026
+
+The catalogue no longer offers models that are technically incompatible. The test engine does not change: results stay comparable.
+
+- Decision models (kev, d1, d1-omni, d3, tev1, nimble, clef…) are no longer offered in the LLM tab. They return choices and scores, never text: Ollama refuses every question of the benchmark ("does not support chat"), so their tests failed after the download.
+- `qwen3.5:27b-int4` and `qwen3.5:35b-a3b-int4`, which only run on a Mac with an Apple chip, are replaced by the variants for every computer. ollama.com does not mark them as such.
+- A decision model already installed stays in the LLM tab, so that you can remove it. In the Run tab it is no longer in the table, but named in one line under it. If it is already in the queue, its test stops at once with the reason in plain words.
+- The size of a model never hides it: the advice and the warning before the installation are the same as before.
+
 ## 2.2.0 — 30 December 2026
 
 The order of the tests adapts to what you do on the computer. The questions, the measurements and the marking do not change: results stay comparable, and the version of the test engine is the same.
