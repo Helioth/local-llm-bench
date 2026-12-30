@@ -44,7 +44,7 @@ jobs:
             image: archlinux:latest
             install: >-
               pacman -Syu --noconfirm --needed
-              git python-gobject python-cairo gtk3 bubblewrap gcc-fortran
+              git python-gobject python-cairo gtk3 bubblewrap gcc-fortran libquadmath
               xorg-server-xvfb xorg-xauth xorg-xprop desktop-file-utils procps-ng which
           - name: openSUSE Tumbleweed
             image: opensuse/tumbleweed

@@ -11,6 +11,7 @@ The order of the tests adapts to what you do on the computer. The questions, the
 - The speed is never measured on a busy machine any more: it used to be measured anyway after 15 minutes. When nothing but speeds is left, the queue waits as long as necessary and names the program it is waiting for. On the command line, `--quiet-wait 0` still measures at once.
 - If you start working during a speed pass, it stops after the current measurement and goes on later.
 - The report says when most questions were answered on a busy machine: their marks do not depend on it, but the time of a complete answer, a quarter of the speed score, may be too long.
+- Arch Linux: the Fortran tests now need the package `libquadmath`, which `gcc-fortran` no longer brings. It is in the list of the README; without it, the Fortran answers are kept without a mark.
 
 ## 2.1.0 — 28 December 2026
 

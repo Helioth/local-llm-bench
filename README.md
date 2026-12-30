@@ -26,7 +26,7 @@ You need Linux, Python 3.10 or later with the GTK 3 bindings, and [Ollama](https
 | --- | --- |
 | Debian, Ubuntu, Linux Mint | `sudo apt install git python3-gi python3-gi-cairo gir1.2-gtk-3.0 bubblewrap gfortran` |
 | Fedora | `sudo dnf install git python3-gobject gtk3 bubblewrap gcc-gfortran` |
-| Arch Linux | `sudo pacman -S git python-gobject python-cairo gtk3 bubblewrap gcc-fortran` |
+| Arch Linux | `sudo pacman -S git python-gobject python-cairo gtk3 bubblewrap gcc-fortran libquadmath` |
 | openSUSE | `sudo zypper install git python3 python3-gobject python3-gobject-Gdk python3-gobject-cairo typelib-1_0-Gtk-3_0 bubblewrap gcc-fortran` |
 
 Then:
